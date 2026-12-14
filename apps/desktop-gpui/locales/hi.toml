@@ -2849,6 +2849,16 @@ force_ffmpeg_description_windows = "हार्डवेयर डिकोड�
 title = "एडवांस्ड"
 transparent_mov = "पारदर्शी MOV के रूप में एक्सपोर्ट करता है। फ़ाइलें बड़ी होती हैं और कंपोज़िटिंग या एडिटिंग के लिए सबसे अच्छी हैं।"
 
+[editor.export.captions]
+description = "कैप्शन को वीडियो के साथ सेव करता है"
+title = "कैप्शन फ़ाइल"
+
+[editor.export.chapters]
+description = "आपके मार्कर को वीडियो में चैप्टर के रूप में जोड़ता है और उन्हें साथ में सेव करता है"
+description_gif = "GIF में चैप्टर नहीं रखे जा सकते, इसलिए आपके मार्कर चैप्टर फ़ाइल के रूप में साथ में सेव होते हैं"
+fallback_title = "चैप्टर {number}"
+title = "चैप्टर"
+
 [editor.export.cta]
 cancel_sign_in = "साइन इन रद्द करें"
 clipboard = "क्लिपबोर्ड पर एक्सपोर्ट करें"
@@ -2927,12 +2937,18 @@ proceed = "फिर भी जारी रखें"
 title = "एक्सपोर्ट संसाधन जाँचें"
 
 [editor.export.section]
+captions_chapters = "कैप्शन और चैप्टर"
 destination = "गंतव्य"
 format = "फ़ॉर्मैट"
 frame_rate = "फ़्रेम रेट"
 quality = "क्वालिटी"
 resolution = "रेज़ोल्यूशन"
 tracks = "ट्रैक"
+
+[editor.export.sidecars]
+no_captions = "एक्सपोर्ट की गई टाइमलाइन में कोई कैप्शन नहीं बचा, इसलिए कोई कैप्शन फ़ाइल सेव नहीं हुई।"
+no_chapters = "एक्सपोर्ट की गई टाइमलाइन में कोई मार्कर नहीं बचा, इसलिए कोई चैप्टर नहीं जोड़ा गया।"
+write_failed = "वीडियो सेव हो गया, लेकिन {file} नहीं लिखी जा सकी: {error}"
 
 [editor.export.stats]
 calculating = "गणना हो रही है…"

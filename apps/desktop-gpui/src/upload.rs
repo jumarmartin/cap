@@ -22,6 +22,7 @@ mod multipart_tests;
 pub(crate) mod queue;
 #[cfg(test)]
 mod real_app_tests;
+pub(crate) mod sidecars;
 #[cfg(test)]
 mod verify_tests;
 
@@ -1738,6 +1739,7 @@ where
 pub async fn upload_exported_video(
     project_path: PathBuf,
     organization_id: Option<String>,
+    project_sidecars: Option<cap_project::ProjectSidecars>,
     progress: impl Fn(f64),
     cancel: std::sync::Arc<AtomicBool>,
 ) -> Result<UploadResult, String> {
@@ -1757,19 +1759,22 @@ pub async fn upload_exported_video(
         instant_content: instant.then(|| project_path.join("content")),
         ..Default::default()
     });
-    let result = with_upload_context(
-        Some(context),
-        reads,
-        upload_exported_video_inner(
+    let result = with_upload_context(Some(context), reads, async {
+        let result = upload_exported_video_inner(
             project_path.clone(),
             organization_id,
             progress,
-            cancel,
+            cancel.clone(),
             false,
             true,
             None,
-        ),
-    )
+        )
+        .await;
+        if !instant && matches!(result, Ok((UploadResult::Success(_), _))) {
+            sidecars::send_after_upload(&project_path, project_sidecars, &cancel).await;
+        }
+        result
+    })
     .await
     .map(|(result, _)| result);
     if matches!(result, Ok(UploadResult::Success(_))) {
@@ -5914,6 +5919,7 @@ mod exported_upload_cancellation_tests {
         let result = upload_exported_video(
             PathBuf::from("/not-a-recording/cancelled.cap"),
             None,
+            None,
             |_| panic!("Cancelled export must not start"),
             Arc::new(AtomicBool::new(true)),
         )
@@ -6017,7 +6023,7 @@ mod exported_upload_cancellation_tests {
         assert!(Arc::ptr_eq(&token, &control.cancel));
         control.deny();
         assert!(
-            upload_exported_video(PathBuf::new(), None, |_| {}, token)
+            upload_exported_video(PathBuf::new(), None, None, |_| {}, token)
                 .await
                 .unwrap_err()
                 .contains("Export cancelled")

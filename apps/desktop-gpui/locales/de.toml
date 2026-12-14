@@ -2849,6 +2849,16 @@ force_ffmpeg_description_windows = "Hardware-Decoder überspringen"
 title = "Erweitert"
 transparent_mov = "Exportiert als transparente MOV-Datei. Die Dateien sind groß und eignen sich am besten zum Compositing oder Bearbeiten."
 
+[editor.export.captions]
+description = "Speichert die Untertitel neben dem Video"
+title = "Untertiteldatei"
+
+[editor.export.chapters]
+description = "Fügt Ihre Marker als Kapitel in das Video ein und speichert sie daneben"
+description_gif = "GIFs können keine Kapitel enthalten, daher werden Ihre Marker als Kapiteldatei daneben gespeichert"
+fallback_title = "Kapitel {number}"
+title = "Kapitel"
+
 [editor.export.cta]
 cancel_sign_in = "Anmeldung abbrechen"
 clipboard = "In die Zwischenablage exportieren"
@@ -2927,12 +2937,18 @@ proceed = "Trotzdem fortfahren"
 title = "Exportressourcen prüfen"
 
 [editor.export.section]
+captions_chapters = "Untertitel und Kapitel"
 destination = "Ziel"
 format = "Format"
 frame_rate = "Bildrate"
 quality = "Qualität"
 resolution = "Auflösung"
 tracks = "Spuren"
+
+[editor.export.sidecars]
+no_captions = "In der exportierten Timeline sind keine Untertitel mehr, daher wurde keine Untertiteldatei gespeichert."
+no_chapters = "In der exportierten Timeline sind keine Marker mehr, daher wurden keine Kapitel hinzugefügt."
+write_failed = "Das Video wurde gespeichert, aber {file} konnte nicht geschrieben werden: {error}"
 
 [editor.export.stats]
 calculating = "Wird berechnet…"

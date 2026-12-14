@@ -69,6 +69,8 @@ const FORMATTED: &[&str] = &[
     "editor.export.stats.output_value",
     "editor.export.tracks.file_count",
     "editor.export.tracks.video_detail",
+    "editor.export.chapters.fallback_title",
+    "editor.export.sidecars.write_failed",
     "editor.tabs.captions.download",
     "editor.tabs.captions.downloading",
     "editor.tabs.captions.generate_failed",
@@ -471,6 +473,32 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Sharpens text and fine detail when your recording is zoomed in or scaled down. Exports can take longer.",
         ),
         (tr::editor::export::enhance::title(), "Enhance quality"),
+        (
+            tr::editor::export::section::captions_chapters(),
+            "Captions and chapters",
+        ),
+        (tr::editor::export::captions::title(), "Captions file"),
+        (
+            tr::editor::export::captions::description(),
+            "Saves the captions next to the video",
+        ),
+        (tr::editor::export::chapters::title(), "Chapters"),
+        (
+            tr::editor::export::chapters::description(),
+            "Adds your markers to the video as chapters and saves them next to it",
+        ),
+        (
+            tr::editor::export::chapters::description_gif(),
+            "GIFs can't hold chapters, so your markers are saved next to it as a chapters file",
+        ),
+        (
+            tr::editor::export::sidecars::no_captions(),
+            "No captions are left on the exported timeline, so no captions file was saved.",
+        ),
+        (
+            tr::editor::export::sidecars::no_chapters(),
+            "No markers are left on the exported timeline, so no chapters were added.",
+        ),
         (tr::editor::export::organization(), "Organization"),
         (
             tr::editor::export::phase::clipboard_failed(),
@@ -1965,6 +1993,11 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
     assert_eq!(tr::editor::clips::count(1), "1 clip");
     assert_eq!(tr::editor::clips::count(3), "3 clips");
     assert_eq!(tr::editor::markers::default_name(3), "Marker 3");
+    assert_eq!(tr::editor::export::chapters::fallback_title(2), "Chapter 2");
+    assert_eq!(
+        tr::editor::export::sidecars::write_failed("Demo.vtt", "disk full"),
+        "The video was saved, but Demo.vtt could not be written: disk full"
+    );
     assert_eq!(
         tr::editor::markers::hidden(2),
         "2 markers are in parts you cut out."

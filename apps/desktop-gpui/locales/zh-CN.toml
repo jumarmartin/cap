@@ -2849,6 +2849,16 @@ force_ffmpeg_description_windows = "跳过硬件解码器"
 title = "高级"
 transparent_mov = "导出为透明 MOV。文件较大，最适合合成或剪辑。"
 
+[editor.export.captions]
+description = "将字幕保存在视频旁边"
+title = "字幕文件"
+
+[editor.export.chapters]
+description = "将你的标记作为章节添加到视频中，并保存在视频旁边"
+description_gif = "GIF 无法包含章节，因此你的标记会以章节文件的形式保存在旁边"
+fallback_title = "章节 {number}"
+title = "章节"
+
 [editor.export.cta]
 cancel_sign_in = "取消登录"
 clipboard = "导出到剪贴板"
@@ -2927,12 +2937,18 @@ proceed = "仍然继续"
 title = "检查导出资源"
 
 [editor.export.section]
+captions_chapters = "字幕和章节"
 destination = "目标"
 format = "格式"
 frame_rate = "帧率"
 quality = "画质"
 resolution = "分辨率"
 tracks = "轨道"
+
+[editor.export.sidecars]
+no_captions = "导出的时间线上已没有字幕，因此未保存字幕文件。"
+no_chapters = "导出的时间线上已没有标记，因此未添加章节。"
+write_failed = "视频已保存，但无法写入 {file}：{error}"
 
 [editor.export.stats]
 calculating = "正在计算…"

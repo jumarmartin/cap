@@ -495,6 +495,25 @@ pub async fn authed_request_with(
     path: &str,
     body: Option<Value>,
 ) -> Result<reqwest::Response, AuthApiError> {
+    send_authed_request(client, method, path, body, &[]).await
+}
+
+pub(crate) async fn authed_request_with_headers(
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+    headers: &[(&str, &str)],
+) -> Result<reqwest::Response, AuthApiError> {
+    send_authed_request(&shared_api_client()?, method, path, body, headers).await
+}
+
+async fn send_authed_request(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+    headers: &[(&str, &str)],
+) -> Result<reqwest::Response, AuthApiError> {
     let (server, token) = if let Ok(context) = UPLOAD_REQUEST.try_with(Clone::clone) {
         let token = context.credentials()?;
         (context.server_url, token)
@@ -508,6 +527,9 @@ pub async fn authed_request_with(
     let url = format!("{server}{path}");
     let mut request = client.request(method, url);
     request = apply_desktop_headers(request).bearer_auth(token);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
     if let Some(body) = body {
         request = request
             .header("Content-Type", "application/json")

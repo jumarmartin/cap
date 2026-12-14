@@ -26,7 +26,9 @@ use gpui::{
     prelude::FluentBuilder, px, svg,
 };
 
+use crate::caption_export::{CaptionFormat, CaptionFormatLabel as _};
 use crate::editor_window::EditorWindow;
+use crate::export_sidecars::{self, ExportedVideo, SidecarFiles};
 use crate::i18n::tr;
 use crate::sign_in::{SignIn, SignInEvent, SignInOrigin, SignInOutcome};
 use crate::store::{self, ExportPrefs};
@@ -42,6 +44,7 @@ const STAGE_PADDING_X: f32 = 24.;
 const STAGE_VERTICAL_CHROME: f32 = 16. + 22. + 14. + 18. + STATS_HEIGHT + 20.;
 const STATS_HEIGHT: f32 = 50.;
 const SEGMENT_HEIGHT: f32 = 26.;
+const CAPTION_FORMATS: [CaptionFormat; 2] = [CaptionFormat::Vtt, CaptionFormat::Srt];
 const COMPRESSION_PRESETS: [(ExportCompression, fn() -> &'static str); 4] = [
     (
         ExportCompression::Potato,
@@ -443,6 +446,10 @@ pub struct ExportUi {
     /// exporting sound once does not change what the next video export
     /// opens with.
     saved_format: ExportFormatKind,
+    pub captions_file: bool,
+    pub captions_format: CaptionFormat,
+    pub chapters: bool,
+    pub notice: Option<String>,
 }
 
 /// What the project renders from: its output size before any export scaling
@@ -528,6 +535,9 @@ impl ExportUi {
             enhance_quality: false,
             link_compression: None,
             link_custom_bpp: None,
+            captions_file: false,
+            captions_format: None,
+            chapters: false,
         });
         Self::from_preferences(prefs)
     }
@@ -604,6 +614,13 @@ impl ExportUi {
                 _ => AudioExportFormat::Mp3,
             },
             saved_format: ExportFormatKind::from_slug(&prefs.format),
+            captions_file: prefs.captions_file,
+            captions_format: match prefs.captions_format.as_deref() {
+                Some("srt") => CaptionFormat::Srt,
+                _ => CaptionFormat::Vtt,
+            },
+            chapters: prefs.chapters,
+            notice: None,
         }
     }
 
@@ -747,6 +764,26 @@ impl ExportUi {
             fps_from_source: self.fps_from_source,
             audio_format: (self.audio_format == AudioExportFormat::Wav)
                 .then(|| self.audio_format.extension().to_string()),
+            captions_file: self.captions_file,
+            captions_format: (self.captions_format == CaptionFormat::Srt)
+                .then(|| self.captions_format.extension().to_string()),
+            chapters: self.chapters,
+        }
+    }
+
+    fn offers_sidecars(&self) -> bool {
+        self.destination == ExportDestination::File
+            && self.format.writes_video()
+            && !self.cursor_only
+    }
+
+    fn sidecar_files(&self, has_captions: bool, has_markers: bool) -> SidecarFiles {
+        if !self.offers_sidecars() {
+            return SidecarFiles::default();
+        }
+        SidecarFiles {
+            captions: (self.captions_file && has_captions).then_some(self.captions_format),
+            chapters: self.chapters && has_markers,
         }
     }
 
@@ -1401,11 +1438,16 @@ impl EditorWindow {
         let optimize = ui.optimize_filesize;
         let turbo = ui.turbo;
         let force = ui.force_ffmpeg;
+        let sidecar_files = ui.sidecar_files(
+            export_sidecars::has_captions(&self.project),
+            export_sidecars::has_markers(&self.project),
+        );
         let project_path = self.project_path.clone();
         let mut project = self.project.clone();
         project.screen_enhancement = screen_enhancement(ui.enhance_quality);
         ui.cancel = Arc::new(AtomicBool::new(false));
         let cancel = ui.cancel.clone();
+        ui.notice = None;
         ui.phase = if destination == ExportDestination::File {
             ExportPhase::ChoosingFile
         } else {
@@ -1518,6 +1560,7 @@ impl EditorWindow {
                     optimize,
                     turbo,
                     force,
+                    sidecar_files.chapters,
                     save_path.clone(),
                     progress_tx,
                     export_cancel,
@@ -1548,8 +1591,14 @@ impl EditorWindow {
             }
 
             match export.await {
-                Ok(Ok(path)) => {
+                Ok(Ok(exported)) => {
+                    let path = exported.path.clone();
                     tracing::info!(path = %path.display(), "editor export completed");
+                    let notice = if sidecar_files.is_empty() {
+                        None
+                    } else {
+                        write_export_sidecars(exported, sidecar_files, cx).await
+                    };
                     if destination == ExportDestination::Clipboard {
                         let _ = this.update(cx, |this, cx| {
                             if let Some(ui) = this.export.as_mut() {
@@ -1569,6 +1618,7 @@ impl EditorWindow {
                             if let Some(ui) = this.export.as_mut() {
                                 ui.phase = ExportPhase::Done;
                                 ui.output_path = Some(path);
+                                ui.notice = notice;
                             }
                             cx.notify();
                         });
@@ -1630,6 +1680,7 @@ impl EditorWindow {
         let cancel = ui.cancel.clone();
         ui.phase = ExportPhase::ChoosingFile;
         ui.error = None;
+        ui.notice = None;
         ui.rendered = 0;
         ui.total_frames = 0;
         ui.output_path = None;
@@ -1817,6 +1868,7 @@ impl EditorWindow {
         let cancel = ui.cancel.clone();
         ui.phase = ExportPhase::ChoosingFile;
         ui.error = None;
+        ui.notice = None;
         ui.rendered = 0;
         ui.total_frames = 0;
         ui.output_path = None;
@@ -2198,6 +2250,7 @@ impl EditorWindow {
         ui.phase = ExportPhase::Starting;
         ui.reuploading = self.sharing.is_some();
         ui.error = None;
+        ui.notice = None;
         ui.share_link = None;
         ui.upload_progress = 0.0;
         ui.rendered = 0;
@@ -2256,6 +2309,7 @@ impl EditorWindow {
                             optimize,
                             turbo,
                             force,
+                            false,
                             save_path.clone(),
                             progress_tx,
                             export_cancel,
@@ -2289,7 +2343,7 @@ impl EditorWindow {
             }
 
             match export.await {
-                Ok(Ok(path)) => {
+                Ok(Ok(ExportedVideo { path, sidecars, .. })) => {
                     let _ = this.update(cx, |this, cx| {
                         if let Some(ui) = this.export.as_mut() {
                             ui.phase = ExportPhase::Uploading;
@@ -2306,6 +2360,7 @@ impl EditorWindow {
                         crate::upload::upload_exported_video(
                             upload_project,
                             organization_id,
+                            Some(sidecars),
                             |progress| {
                                 let _ = upload_tx.send(progress);
                             },
@@ -3003,6 +3058,8 @@ impl EditorWindow {
         let link_disabled = transparent || ui.cursor_only || tracks_mode;
         let resolutions = self.export_resolutions(ui);
         let fps_options = self.export_fps_options(ui);
+        let has_captions = export_sidecars::has_captions(&self.project);
+        let has_markers = export_sidecars::has_markers(&self.project);
 
         let panel = div()
             .size_full()
@@ -3049,6 +3106,17 @@ impl EditorWindow {
                     .when(
                         ui.format == ExportFormatKind::Gif && !ui.cursor_only,
                         |this| this.child(self.export_gif_quality_field(ui, cx)),
+                    )
+                    .when(
+                        ui.offers_sidecars() && (has_captions || has_markers),
+                        |this| {
+                            this.child(self.export_sidecars_field(
+                                ui,
+                                has_captions,
+                                has_markers,
+                                cx,
+                            ))
+                        },
                     )
                     .when(!tracks_mode && !audio_mode, |this| {
                         this.child(div().h(px(1.)).flex_none().bg(Hsla::from(editor.line)))
@@ -3893,6 +3961,83 @@ impl EditorWindow {
             .child(self.export_enhance_row(ui, cx))
     }
 
+    fn export_sidecars_field(
+        &self,
+        ui: &ExportUi,
+        has_captions: bool,
+        has_markers: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let chapters_description = if ui.format == ExportFormatKind::Gif {
+            tr::editor::export::chapters::description_gif()
+        } else {
+            tr::editor::export::chapters::description()
+        };
+        self.export_section(tr::editor::export::section::captions_chapters())
+            .when(has_captions, |this| {
+                this.child(self.export_toggle_row(
+                    "export-captions-file",
+                    tr::editor::export::captions::title(),
+                    tr::editor::export::captions::description(),
+                    ui.captions_file,
+                    cx.listener(|this, _, _window, cx| {
+                        if let Some(ui) = this.export.as_mut() {
+                            ui.captions_file = !ui.captions_file;
+                            ui.persist();
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .when(ui.captions_file, |this| {
+                    this.child(
+                        ui::SegmentedControl::editor(
+                            &theme,
+                            "export-captions-format",
+                            CAPTION_FORMATS
+                                .iter()
+                                .map(|format| {
+                                    ui::SegmentOption::new(
+                                        format.label(),
+                                        ui.captions_format == *format,
+                                    )
+                                })
+                                .collect(),
+                        )
+                        .stretch()
+                        .item_height(px(SEGMENT_HEIGHT))
+                        .on_select(cx.listener(
+                            |this, index: &usize, _window, cx| {
+                                let Some(format) = CAPTION_FORMATS.get(*index).copied() else {
+                                    return;
+                                };
+                                if let Some(ui) = this.export.as_mut() {
+                                    ui.captions_format = format;
+                                    ui.persist();
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    )
+                })
+            })
+            .when(has_markers, |this| {
+                this.child(self.export_toggle_row(
+                    "export-chapters",
+                    tr::editor::export::chapters::title(),
+                    chapters_description,
+                    ui.chapters,
+                    cx.listener(|this, _, _window, cx| {
+                        if let Some(ui) = this.export.as_mut() {
+                            ui.chapters = !ui.chapters;
+                            ui.persist();
+                        }
+                        cx.notify();
+                    }),
+                ))
+            })
+    }
+
     fn export_enhance_row(&self, ui: &ExportUi, cx: &mut Context<Self>) -> impl IntoElement {
         self.export_toggle_row(
             "export-enhance",
@@ -4344,6 +4489,21 @@ impl EditorWindow {
                                     } else {
                                         tr::editor::export::done::uploaded()
                                     }),
+                            )
+                        },
+                    )
+                    .when_some(
+                        ui.notice.clone().filter(|_| ui.phase == ExportPhase::Done),
+                        |this, notice| {
+                            this.child(
+                                div()
+                                    .max_w(px(320.))
+                                    .pt(px(2.))
+                                    .text_size(px(12.))
+                                    .line_height(px(17.))
+                                    .text_color(Hsla::from(editor.text_2))
+                                    .text_center()
+                                    .child(notice),
                             )
                         },
                     ),
@@ -4973,14 +5133,19 @@ pub(crate) async fn run_export(
     optimize: bool,
     turbo: bool,
     force: bool,
+    chapters: bool,
     save_path: Option<PathBuf>,
     progress_tx: flume::Sender<(u32, u32)>,
     cancel: Arc<AtomicBool>,
-) -> Result<PathBuf, String> {
+) -> Result<ExportedVideo, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("Export cancelled".into());
     }
-    let mut builder = ExporterBase::builder(project_path).with_force_ffmpeg_decoder(force);
+    let embeds_chapters = chapters && !cursor_only && format != ExportFormatKind::Gif;
+    let mut builder = ExporterBase::builder(project_path)
+        .with_force_ffmpeg_decoder(force)
+        .with_chapters(embeds_chapters)
+        .with_chapter_title(export_sidecars::chapter_title);
     if cursor_only {
         builder = builder.with_config(make_cursor_only_project(project));
     } else {
@@ -4994,27 +5159,32 @@ pub(crate) async fn run_export(
         Mp4(cap_export::Mp4ExporterBase),
         Other(ExporterBase),
     }
-    let (base, total) = if !cursor_only && format != ExportFormatKind::Gif {
-        let base = builder
-            .build_for_mp4(cancel.clone())
-            .await
-            .map_err(|error| error.to_string())?;
-        let total = base.total_frames(fps);
-        (PreparedBase::Mp4(base), total)
-    } else {
-        let base = builder
-            .build_video_only_with_cancellation(cancel.clone())
-            .await
-            .map_err(|error| error.to_string())?;
-        let total = base.total_frames(fps);
-        (PreparedBase::Other(base), total)
-    };
+    let (base, total, sidecars, embedded_chapters) =
+        if !cursor_only && format != ExportFormatKind::Gif {
+            let base = builder
+                .build_for_mp4(cancel.clone())
+                .await
+                .map_err(|error| error.to_string())?;
+            let total = base.total_frames(fps);
+            let sidecars = base.sidecars(export_sidecars::chapter_title);
+            let embedded = embeds_chapters.then(|| base.container_chapter_count());
+            (PreparedBase::Mp4(base), total, sidecars, embedded)
+        } else {
+            let base = builder
+                .build_video_only_with_cancellation(cancel.clone())
+                .await
+                .map_err(|error| error.to_string())?;
+            let total = base.total_frames(fps);
+            let sidecars = base.sidecars(export_sidecars::chapter_title);
+            let embedded = embeds_chapters.then(|| base.container_chapter_count());
+            (PreparedBase::Other(base), total, sidecars, embedded)
+        };
     let _ = progress_tx.send((0, total));
 
     let progress = export_progress(total, progress_tx, cancel);
 
     let resolution = XY::new(width, height);
-    match base {
+    let path = match base {
         PreparedBase::Other(base) if cursor_only => {
             MovExportSettings {
                 fps,
@@ -5050,7 +5220,39 @@ pub(crate) async fn run_export(
                 settings.export_prepared(base, progress).await
             }
         }
+    }?;
+    Ok(ExportedVideo {
+        path,
+        sidecars,
+        embedded_chapters,
+    })
+}
+
+async fn write_export_sidecars(
+    exported: ExportedVideo,
+    files: SidecarFiles,
+    cx: &mut gpui::AsyncWindowContext,
+) -> Option<String> {
+    if let Some(embedded) = exported.embedded_chapters
+        && embedded != exported.sidecars.chapters.len()
+    {
+        tracing::warn!(
+            embedded,
+            chapters = exported.sidecars.chapters.len(),
+            "embedded chapters differ from the chapters file"
+        );
     }
+    let written = cx
+        .background_executor()
+        .spawn(async move { export_sidecars::write(&exported.path, &exported.sidecars, files) })
+        .await;
+    tracing::info!(
+        captions = ?written.captions,
+        chapters = ?written.chapters,
+        problems = written.problems.len(),
+        "export sidecars written"
+    );
+    written.notice()
 }
 
 fn export_progress(
@@ -5225,6 +5427,8 @@ mod tests {
         estimated_tracks_bytes, export_file_name, export_fps_options, export_name_stem,
         export_resolutions, highest_recorded_fps, normalize_export_options, selected_tracks,
     };
+    use crate::caption_export::CaptionFormat;
+    use crate::export_sidecars::SidecarFiles;
     use crate::store::ExportPrefs;
     use cap_export::mp4::ExportCompression;
     use cap_export::settings::ExportSettings;
@@ -5261,6 +5465,9 @@ mod tests {
             enhance_quality: false,
             link_compression: None,
             link_custom_bpp: None,
+            captions_file: false,
+            captions_format: None,
+            chapters: false,
         }
     }
 
@@ -5275,6 +5482,56 @@ mod tests {
                 .unwrap_or_else(|| settings.compression.bits_per_pixel()),
             _ => panic!("expected an mp4 export"),
         }
+    }
+
+    #[test]
+    fn captions_and_chapters_are_saved_opt_ins_for_video_files_only() {
+        let mut ui = ExportUi::from_preferences(ExportPrefs {
+            export_to: "file".into(),
+            ..prefs()
+        });
+        assert_eq!(ui.captions_format, CaptionFormat::Vtt);
+        assert_eq!(ui.sidecar_files(true, true), SidecarFiles::default());
+
+        ui.captions_file = true;
+        ui.captions_format = CaptionFormat::Srt;
+        ui.chapters = true;
+        let both = SidecarFiles {
+            captions: Some(CaptionFormat::Srt),
+            chapters: true,
+        };
+        assert_eq!(ui.sidecar_files(true, true), both);
+        assert_eq!(ui.sidecar_files(false, false), SidecarFiles::default());
+        assert_eq!(
+            ui.sidecar_files(true, false),
+            SidecarFiles {
+                captions: Some(CaptionFormat::Srt),
+                chapters: false,
+            }
+        );
+
+        let saved = ui.preferences();
+        assert!(saved.captions_file && saved.chapters);
+        assert_eq!(saved.captions_format.as_deref(), Some("srt"));
+        let mut reopened = ExportUi::from_preferences(saved);
+        assert_eq!(reopened.sidecar_files(true, true), both);
+
+        reopened.format = ExportFormatKind::Gif;
+        assert_eq!(reopened.sidecar_files(true, true), both);
+        for destination in [ExportDestination::Clipboard, ExportDestination::Link] {
+            reopened.set_destination(destination);
+            assert_eq!(reopened.sidecar_files(true, true), SidecarFiles::default());
+        }
+        reopened.set_destination(ExportDestination::File);
+        reopened.cursor_only = true;
+        assert_eq!(reopened.sidecar_files(true, true), SidecarFiles::default());
+        reopened.cursor_only = false;
+        reopened.format = ExportFormatKind::Tracks;
+        assert_eq!(reopened.sidecar_files(true, true), SidecarFiles::default());
+
+        let defaults = clipboard_export().preferences();
+        assert!(!defaults.captions_file && !defaults.chapters);
+        assert_eq!(defaults.captions_format, None);
     }
 
     #[test]

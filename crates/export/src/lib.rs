@@ -84,6 +84,7 @@ pub struct ExporterBuilder {
     screen_enhancement: Option<bool>,
     keep_playback_audio: bool,
     chapters: bool,
+    chapter_title: fn(usize) -> String,
 }
 
 impl ExporterBuilder {
@@ -146,6 +147,11 @@ impl ExporterBuilder {
 
     pub fn with_chapters(mut self, chapters: bool) -> Self {
         self.chapters = chapters;
+        self
+    }
+
+    pub fn with_chapter_title(mut self, chapter_title: fn(usize) -> String) -> Self {
+        self.chapter_title = chapter_title;
         self
     }
 
@@ -231,7 +237,7 @@ impl ExporterBuilder {
             sidecars::container_chapters(&cap_project::ProjectSidecars::from_synced(
                 &project_config,
                 duration,
-                cap_project::default_chapter_title,
+                self.chapter_title,
             ))
         } else {
             Vec::new()
@@ -792,6 +798,7 @@ impl ExporterBase {
             screen_enhancement: None,
             keep_playback_audio: false,
             chapters: false,
+            chapter_title: cap_project::default_chapter_title,
         }
     }
 }

@@ -2849,6 +2849,16 @@ force_ffmpeg_description_windows = "Ignorer le décodeur matériel"
 title = "Avancé"
 transparent_mov = "Exporte en MOV transparent. Les fichiers sont volumineux et conviennent surtout à la composition ou au montage."
 
+[editor.export.captions]
+description = "Enregistre les sous-titres à côté de la vidéo"
+title = "Fichier de sous-titres"
+
+[editor.export.chapters]
+description = "Ajoute vos repères à la vidéo comme chapitres et les enregistre à côté"
+description_gif = "Les GIF ne peuvent pas contenir de chapitres, vos repères sont donc enregistrés à côté dans un fichier de chapitres"
+fallback_title = "Chapitre {number}"
+title = "Chapitres"
+
 [editor.export.cta]
 cancel_sign_in = "Annuler la connexion"
 clipboard = "Exporter vers le presse-papiers"
@@ -2927,12 +2937,18 @@ proceed = "Continuer quand même"
 title = "Vérifier les ressources d'exportation"
 
 [editor.export.section]
+captions_chapters = "Sous-titres et chapitres"
 destination = "Destination"
 format = "Format"
 frame_rate = "Fréquence d'images"
 quality = "Qualité"
 resolution = "Résolution"
 tracks = "Pistes"
+
+[editor.export.sidecars]
+no_captions = "Il ne reste aucun sous-titre dans la timeline exportée, aucun fichier de sous-titres n'a donc été enregistré."
+no_chapters = "Il ne reste aucun repère dans la timeline exportée, aucun chapitre n'a donc été ajouté."
+write_failed = "La vidéo a été enregistrée, mais {file} n'a pas pu être écrit : {error}"
 
 [editor.export.stats]
 calculating = "Calcul…"

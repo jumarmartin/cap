@@ -2849,6 +2849,16 @@ force_ffmpeg_description_windows = "Omitir el decodificador por hardware"
 title = "Avanzado"
 transparent_mov = "Exporta como MOV transparente. Los archivos son grandes y sirven mejor para composición o edición."
 
+[editor.export.captions]
+description = "Guarda los subtítulos junto al vídeo"
+title = "Archivo de subtítulos"
+
+[editor.export.chapters]
+description = "Añade tus marcadores al vídeo como capítulos y los guarda junto a él"
+description_gif = "Los GIF no admiten capítulos, así que tus marcadores se guardan junto a él en un archivo de capítulos"
+fallback_title = "Capítulo {number}"
+title = "Capítulos"
+
 [editor.export.cta]
 cancel_sign_in = "Cancelar inicio de sesión"
 clipboard = "Exportar al portapapeles"
@@ -2927,12 +2937,18 @@ proceed = "Continuar de todos modos"
 title = "Comprobar recursos de exportación"
 
 [editor.export.section]
+captions_chapters = "Subtítulos y capítulos"
 destination = "Destino"
 format = "Formato"
 frame_rate = "Velocidad de fotogramas"
 quality = "Calidad"
 resolution = "Resolución"
 tracks = "Pistas"
+
+[editor.export.sidecars]
+no_captions = "No quedan subtítulos en la línea de tiempo exportada, así que no se guardó ningún archivo de subtítulos."
+no_chapters = "No quedan marcadores en la línea de tiempo exportada, así que no se añadieron capítulos."
+write_failed = "El vídeo se guardó, pero no se pudo escribir {file}: {error}"
 
 [editor.export.stats]
 calculating = "Calculando…"

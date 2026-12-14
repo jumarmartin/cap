@@ -959,6 +959,7 @@ impl AutomationHost for GpuiAutomationHost {
             match crate::upload::upload_exported_video(
                 project_path.clone(),
                 organization_id.map(str::to_string),
+                None,
                 |_| {},
                 Arc::new(std::sync::atomic::AtomicBool::new(false)),
             )

@@ -212,6 +212,12 @@ pub struct ExportPrefs {
     pub link_compression: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_custom_bpp: Option<f32>,
+    #[serde(default)]
+    pub captions_file: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captions_format: Option<String>,
+    #[serde(default)]
+    pub chapters: bool,
 }
 
 pub(crate) use cap_cli_install::app_data_override;

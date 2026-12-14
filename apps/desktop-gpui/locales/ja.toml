@@ -2849,6 +2849,16 @@ force_ffmpeg_description_windows = "ハードウェアデコーダを使わな�
 title = "詳細設定"
 transparent_mov = "透過MOVとして書き出します。ファイルサイズは大きくなりますが、合成や編集に最適です。"
 
+[editor.export.captions]
+description = "字幕を動画の横に保存します"
+title = "字幕ファイル"
+
+[editor.export.chapters]
+description = "マーカーをチャプターとして動画に追加し、横にも保存します"
+description_gif = "GIFはチャプターを持てないため、マーカーはチャプターファイルとして横に保存されます"
+fallback_title = "チャプター{number}"
+title = "チャプター"
+
 [editor.export.cta]
 cancel_sign_in = "サインインをキャンセル"
 clipboard = "クリップボードに書き出す"
@@ -2927,12 +2937,18 @@ proceed = "このまま続行"
 title = "書き出しのリソースを確認"
 
 [editor.export.section]
+captions_chapters = "字幕とチャプター"
 destination = "書き出し先"
 format = "形式"
 frame_rate = "フレームレート"
 quality = "品質"
 resolution = "解像度"
 tracks = "トラック"
+
+[editor.export.sidecars]
+no_captions = "書き出したタイムラインに字幕が残っていないため、字幕ファイルは保存されませんでした。"
+no_chapters = "書き出したタイムラインにマーカーが残っていないため、チャプターは追加されませんでした。"
+write_failed = "動画は保存されましたが、{file}を書き込めませんでした：{error}"
 
 [editor.export.stats]
 calculating = "計算中…"

@@ -1323,7 +1323,7 @@ pub(super) fn write_thumbnail(path: &Path) {
     .unwrap();
 }
 
-fn studio_project(root: &Path) -> PathBuf {
+pub(super) fn studio_project(root: &Path) -> PathBuf {
     let project = root.join("share.cap");
     std::fs::create_dir_all(project.join("output")).unwrap();
     std::fs::write(
@@ -1477,6 +1477,7 @@ async fn share(project: &Path, cancel: Arc<AtomicBool>) -> StudioRun {
     let result = upload_exported_video(
         project.to_path_buf(),
         None,
+        None,
         move |value| sink.lock().unwrap().push(value),
         cancel,
     )
@@ -1591,6 +1592,7 @@ fn studio_share_stops_when_the_server_changes_before_video_creation() {
         let result = upload_exported_video(
             project.clone(),
             None,
+            None,
             |progress| {
                 if progress == 0.0 {
                     assert!(crate::store::set_store_setting(
@@ -1622,6 +1624,7 @@ fn studio_share_stops_when_the_account_changes_after_a_part() {
         let project = studio_project(&scratch.0);
         let result = upload_exported_video(
             project.clone(),
+            None,
             None,
             |progress| {
                 if progress > 0.0 {
@@ -1661,6 +1664,7 @@ fn studio_share_continues_when_the_same_account_refreshes_its_token() {
         let project = studio_project(&scratch.0);
         let result = upload_exported_video(
             project.clone(),
+            None,
             None,
             |progress| {
                 if progress > 0.0 {

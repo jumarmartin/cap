@@ -2851,6 +2851,16 @@ force_ffmpeg_description_windows = "Skip hardware decoder"
 title = "Advanced"
 transparent_mov = "Exports as a transparent MOV. Files are large and best for compositing or editing."
 
+[editor.export.captions]
+description = "Saves the captions next to the video"
+title = "Captions file"
+
+[editor.export.chapters]
+description = "Adds your markers to the video as chapters and saves them next to it"
+description_gif = "GIFs can't hold chapters, so your markers are saved next to it as a chapters file"
+fallback_title = { text = "Chapter {number}", context = "Title of a chapter made from a marker without a name; {number} counts the chapters from 1." }
+title = "Chapters"
+
 [editor.export.cta]
 cancel_sign_in = "Cancel sign in"
 clipboard = "Export to clipboard"
@@ -2929,12 +2939,18 @@ proceed = "Proceed anyway"
 title = "Check export resources"
 
 [editor.export.section]
+captions_chapters = "Captions and chapters"
 destination = "Destination"
 format = "Format"
 frame_rate = "Frame rate"
 quality = "Quality"
 resolution = "Resolution"
 tracks = "Tracks"
+
+[editor.export.sidecars]
+no_captions = "No captions are left on the exported timeline, so no captions file was saved."
+no_chapters = "No markers are left on the exported timeline, so no chapters were added."
+write_failed = { text = "The video was saved, but {file} could not be written: {error}", context = "{file} is a file name such as Demo.vtt. {error} is a technical message that stays in English." }
 
 [editor.export.stats]
 calculating = "Calculating…"

@@ -1201,6 +1201,7 @@ fn recovered_video_loss_blocks_both_automatic_resume_and_direct_upload() {
             upload_exported_video(
                 project.clone(),
                 None,
+                None,
                 |_| {},
                 Arc::new(AtomicBool::new(false))
             )

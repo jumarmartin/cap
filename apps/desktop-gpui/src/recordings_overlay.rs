@@ -1383,6 +1383,7 @@ async fn render_for_project(
                     false,
                     false,
                     false,
+                    false,
                     Some(save_path),
                     progress_tx,
                     export_cancel,
@@ -1405,7 +1406,7 @@ async fn render_for_project(
         cx.background_executor().timer(PROGRESS_POLL).await;
     }
     match export.await {
-        Ok(result) => result,
+        Ok(result) => result.map(|exported| exported.path),
         Err(error) => Err(format!("Export task failed: {error}")),
     }
 }
@@ -1447,6 +1448,7 @@ async fn share_recording(
         crate::upload::upload_exported_video(
             project_path,
             organization_id,
+            None,
             move |progress| {
                 let _ = progress_tx.send(progress);
             },
