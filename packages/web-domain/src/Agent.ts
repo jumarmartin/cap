@@ -398,6 +398,22 @@ export const AgentTranscriptUpdateResponse = Schema.Struct({
 	requestId: Schema.String,
 });
 
+export const AgentTranscriptSetInput = Schema.Struct({
+	cues: Schema.optional(Schema.Array(AgentTranscriptCue)),
+	vtt: Schema.optional(Schema.String),
+});
+
+export const AgentChaptersSetInput = Schema.Struct({
+	chapters: Schema.Array(AgentChapter),
+});
+
+export const AgentChaptersUpdateResponse = Schema.Struct({
+	id: VideoId,
+	chapterCount: Schema.Number,
+	updatedAt: Schema.String,
+	requestId: Schema.String,
+});
+
 export const AgentProcessInput = Schema.Struct({
 	target: Schema.Literal("transcript", "ai", "all"),
 	retry: Schema.optional(Schema.Boolean),
@@ -2311,6 +2327,20 @@ export class AgentManagementHttpApi extends HttpApiGroup.make("agentManagement")
 			.setPath(AgentVideoPath)
 			.setPayload(AgentTranscriptUpdateInput)
 			.addSuccess(AgentTranscriptUpdateResponse),
+	)
+	.add(
+		addMutationErrors(
+			HttpApiEndpoint.post("setTranscript", "/caps/:id/transcript"),
+		)
+			.setPath(AgentVideoPath)
+			.setPayload(AgentTranscriptSetInput)
+			.addSuccess(AgentTranscriptUpdateResponse),
+	)
+	.add(
+		addMutationErrors(HttpApiEndpoint.put("setChapters", "/caps/:id/chapters"))
+			.setPath(AgentVideoPath)
+			.setPayload(AgentChaptersSetInput)
+			.addSuccess(AgentChaptersUpdateResponse),
 	)
 	.add(
 		addMutationErrors(

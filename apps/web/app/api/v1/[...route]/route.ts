@@ -83,6 +83,11 @@ import {
 	renderAgentVtt,
 	transcriptTextFromCues,
 } from "@/lib/agent-api";
+import {
+	clientChaptersMetadata,
+	normalizeClientChapters,
+	resolveClientTranscriptCues,
+} from "@/lib/agent-client-content";
 import { developerAppBillingSection } from "@/lib/agent-developer-billing";
 import {
 	developerAppNotFound,
@@ -164,6 +169,7 @@ import {
 	completeDeveloperVideoUpload,
 	createDeveloperVideoUpload,
 } from "@/lib/developer-video-upload";
+import { getEditTranscriptObjectKey } from "@/lib/edit-transcript";
 import {
 	chargesProcessingRerun,
 	isAiGenerationRerun,
@@ -2812,6 +2818,20 @@ const normalizeTranscriptCues = (
 		? { cues: normalized, vtt }
 		: null;
 };
+
+const isScreenshotCap = Effect.fn("Agent.isScreenshotCap")(function* (
+	videoId: Video.VideoId,
+) {
+	const database = yield* Database;
+	const [row] = yield* database.use((db) =>
+		db
+			.select({ isScreenshot: Db.videos.isScreenshot })
+			.from(Db.videos)
+			.where(eq(Db.videos.id, videoId))
+			.limit(1),
+	);
+	return row?.isScreenshot === true;
+});
 
 const AgentHandlersLive = HttpApiBuilder.group(
 	Agent.AgentApiContract,
@@ -8141,6 +8161,188 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 										id: path.id,
 										revision: desiredRevision,
 										cueCount: normalized.cues.length,
+										updatedAt: now.toISOString(),
+										requestId,
+									},
+								};
+							},
+						});
+						yield* Effect.sync(() => revalidatePath(`/s/${path.id}`));
+						return response;
+					}),
+					requestId,
+				);
+			})
+			.handle("setTranscript", ({ path, payload }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(
+					Effect.gen(function* () {
+						yield* requireAgentWrites(requestId);
+						yield* requireUserConfirmedRequest(requestId);
+						const principal = yield* Agent.AgentPrincipal;
+						yield* requireScope(principal, "caps:write", requestId);
+						const resolved = resolveClientTranscriptCues(payload);
+						if ("error" in resolved) {
+							return yield* badRequest(requestId, resolved.error);
+						}
+						const normalized = normalizeTranscriptCues(resolved.cues);
+						if (!normalized) {
+							return yield* badRequest(
+								requestId,
+								"Transcript cues are invalid",
+							);
+						}
+						const { video, row, rules } = yield* getViewableCap(path.id);
+						if (row.ownerId !== principal.id) {
+							return yield* forbidden(requestId);
+						}
+						if (rules.settings.disableTranscript) {
+							return yield* contentDisabled(requestId, "Transcript");
+						}
+						if (yield* isScreenshotCap(path.id)) {
+							return yield* badRequest(
+								requestId,
+								"Screenshots do not have transcripts",
+							);
+						}
+						const inFlightMessage =
+							"A server transcription is in progress for this Cap";
+						if (row.transcriptionStatus === "PROCESSING") {
+							return yield* notReady(requestId, inFlightMessage);
+						}
+						const storage = yield* Storage;
+						const [bucket] = yield* storage.getAccessForVideo(video);
+						const transcriptKey = `${video.ownerId}/${path.id}/transcription.vtt`;
+						const wordTranscriptKey = getEditTranscriptObjectKey(
+							video.ownerId,
+							path.id,
+						);
+						const revision = agentTranscriptRevision(normalized.vtt);
+						let transcriptionInFlight = false;
+						const response = yield* runAgentMutation({
+							principal,
+							operation: "set_transcript",
+							idempotencyKey: yield* requestIdempotencyKey,
+							request: { id: path.id, revision },
+							requestId,
+							decodeReplay: Schema.decodeUnknownSync(
+								Agent.AgentTranscriptUpdateResponse,
+							),
+							execute: async (tx) => {
+								const [ownedVideo] = await tx
+									.select({
+										id: Db.videos.id,
+										transcriptionStatus: Db.videos.transcriptionStatus,
+									})
+									.from(Db.videos)
+									.where(
+										and(
+											eq(Db.videos.id, path.id),
+											eq(Db.videos.ownerId, principal.id),
+										),
+									)
+									.limit(1)
+									.for("update");
+								if (!ownedVideo) return { state: "not_found" };
+								if (ownedVideo.transcriptionStatus === "PROCESSING") {
+									transcriptionInFlight = true;
+									return { state: "conflict", message: inFlightMessage };
+								}
+								await Effect.runPromise(
+									bucket.putObject(transcriptKey, normalized.vtt, {
+										contentType: "text/vtt",
+									}),
+								);
+								await Effect.runPromise(bucket.deleteObject(wordTranscriptKey));
+								const now = new Date();
+								await tx
+									.update(Db.videos)
+									.set({ transcriptionStatus: "COMPLETE", updatedAt: now })
+									.where(eq(Db.videos.id, path.id));
+								return {
+									state: "success",
+									response: {
+										id: path.id,
+										revision,
+										cueCount: normalized.cues.length,
+										updatedAt: now.toISOString(),
+										requestId,
+									},
+								};
+							},
+						}).pipe(
+							Effect.catchTag("AgentConflictError", (error) =>
+								Effect.fail(
+									transcriptionInFlight
+										? notReady(requestId, inFlightMessage)
+										: error,
+								),
+							),
+						);
+						yield* Effect.sync(() => revalidatePath(`/s/${path.id}`));
+						return response;
+					}),
+					requestId,
+				);
+			})
+			.handle("setChapters", ({ path, payload }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(
+					Effect.gen(function* () {
+						yield* requireAgentWrites(requestId);
+						yield* requireUserConfirmedRequest(requestId);
+						const principal = yield* Agent.AgentPrincipal;
+						yield* requireScope(principal, "caps:write", requestId);
+						const { row, rules } = yield* getViewableCap(path.id);
+						if (row.ownerId !== principal.id) {
+							return yield* forbidden(requestId);
+						}
+						if (rules.settings.disableChapters) {
+							return yield* contentDisabled(requestId, "Chapters");
+						}
+						const normalized = normalizeClientChapters(
+							payload.chapters,
+							row.duration,
+						);
+						if ("error" in normalized) {
+							return yield* badRequest(requestId, normalized.error);
+						}
+						const { chapters } = normalized;
+						const response = yield* runAgentMutation({
+							principal,
+							operation: "set_chapters",
+							idempotencyKey: yield* requestIdempotencyKey,
+							request: { id: path.id, chapters },
+							requestId,
+							decodeReplay: Schema.decodeUnknownSync(
+								Agent.AgentChaptersUpdateResponse,
+							),
+							execute: async (tx) => {
+								const [ownedVideo] = await tx
+									.select({ id: Db.videos.id })
+									.from(Db.videos)
+									.where(
+										and(
+											eq(Db.videos.id, path.id),
+											eq(Db.videos.ownerId, principal.id),
+										),
+									)
+									.limit(1)
+									.for("update");
+								if (!ownedVideo) return { state: "not_found" };
+								const now = new Date();
+								await tx
+									.update(Db.videos)
+									.set({
+										metadata: clientChaptersMetadata(chapters),
+										updatedAt: now,
+									})
+									.where(eq(Db.videos.id, path.id));
+								return {
+									state: "success",
+									response: {
+										id: path.id,
+										chapterCount: chapters.length,
 										updatedAt: now.toISOString(),
 										requestId,
 									},

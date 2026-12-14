@@ -100,9 +100,11 @@ export const decodeAgentCursor = (value: string | undefined) => {
 };
 
 const parseVttTimestamp = (value: string) => {
-	const match = value.trim().match(/^(\d{1,3}):(\d{2}):(\d{2})[.,](\d{3})$/);
+	const match = value
+		.trim()
+		.match(/^(?:(\d{1,3}):)?(\d{2}):(\d{2})[.,](\d{3})$/);
 	if (!match) return null;
-	const hours = Number(match[1]);
+	const hours = Number(match[1] ?? 0);
 	const minutes = Number(match[2]);
 	const seconds = Number(match[3]);
 	const milliseconds = Number(match[4]);
