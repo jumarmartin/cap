@@ -30,6 +30,7 @@ mod recordings;
 mod screenshot;
 mod selftest;
 mod session;
+mod sidecars;
 mod targets;
 mod update;
 mod upload;
@@ -397,6 +398,14 @@ enum ProjectCommands {
     Validate(ProjectTarget),
     /// Read or write a project's editor configuration (project-config.json)
     Config(ProjectConfigArgs),
+    #[command(
+        about = "Write a Studio project's captions as WebVTT, SRT or cue JSON, timed to the edited timeline"
+    )]
+    Captions(project::CaptionsArgs),
+    #[command(
+        about = "Write a Studio project's markers as chapters (WebVTT, JSON or ffmetadata), timed to the edited timeline"
+    )]
+    Chapters(project::ChaptersArgs),
 }
 
 #[derive(Args)]
@@ -917,6 +926,12 @@ impl ProjectArgs {
             ProjectCommands::Inspect(args) => {
                 let format = resolve_format(json, args.format);
                 finish_json(format, project::inspect(args.project_path, format))
+            }
+            ProjectCommands::Captions(args) => {
+                finish_json(resolve_format(json, OutputFormat::Text), args.run(json))
+            }
+            ProjectCommands::Chapters(args) => {
+                finish_json(resolve_format(json, OutputFormat::Text), args.run(json))
             }
             ProjectCommands::Config(ProjectConfigArgs { command }) => match command {
                 ProjectConfigCommands::Get(args) => finish_json(

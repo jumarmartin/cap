@@ -506,6 +506,7 @@ impl Mp4ExportSettings {
         let project_for_audio = base.project_config.clone();
         let pipeline_start_for_encoder = pipeline_start;
         let encoder_temporary_output = temporary_output.clone();
+        let chapters = base.chapters.clone();
         let encoder_cancellation = audio_cancellation.clone();
         let encoder_user_cancellation = user_cancellation.clone();
         let encoder_result_cancellation = audio_cancellation.clone();
@@ -547,6 +548,7 @@ impl Mp4ExportSettings {
                 reserved_encoder_path.as_deref(),
                 true,
                 |o| {
+                    cap_enc_ffmpeg::chapters::add_chapters(o, &chapters)?;
                     #[cfg(target_os = "macos")]
                     if want_hw_input {
                         match H264Encoder::builder(video_info)

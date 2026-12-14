@@ -1,8 +1,10 @@
 mod animated_gradient;
 mod audio_visuals;
 pub mod auto_zoom;
+pub mod caption_export;
 mod caption_timing;
 pub mod caption_words;
+pub mod chapters;
 #[cfg(test)]
 mod config_write_tests;
 mod configuration;
@@ -13,6 +15,7 @@ pub mod keyboard;
 mod late_audio;
 mod meta;
 mod shapes;
+pub mod sidecars;
 
 pub use animated_gradient::*;
 pub use audio_visuals::*;
@@ -31,6 +34,7 @@ pub use keyboard::*;
 pub use late_audio::{late_audio_trim_limits, migrate_late_audio_alignment};
 pub use meta::*;
 pub use shapes::*;
+pub use sidecars::{ProjectSidecars, default_chapter_title};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;

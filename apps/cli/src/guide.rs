@@ -202,7 +202,7 @@ fn build() -> Guide {
                 notes: Some(
                     "EXCEPTION: export NDJSON uses PascalCase `type` tags and snake_case fields \
                      (rendered_count, total_frames) for desktop compatibility. --format selects the \
-                     CONTAINER (mp4/gif/mov), NOT output mode; use --json for machine-readable output. Pass several projects to export them in one run; each is written to '<project name>.<ext>' inside the output directory. --tracks screen,camera,microphone,system-audio (or all) writes the recorded tracks as separate files that follow the edit into the --output folder; Completed.path is that folder.",
+                     CONTAINER (mp4/gif/mov), NOT output mode; use --json for machine-readable output. Pass several projects to export them in one run; each is written to '<project name>.<ext>' inside the output directory. --tracks screen,camera,microphone,system-audio (or all) writes the recorded tracks as separate files that follow the edit into the --output folder; Completed.path is that folder. --captions vtt|srt writes '<output stem>.vtt|.srt' beside the video; --chapters embeds the project's markers as MP4/MOV chapters and writes '<output stem>.chapters.vtt' (GIF: file only). Completed then adds captions_path, cue_count, chapters_path and chapter_count; a project without captions or markers still exports, with a warning.",
                 ),
                 ..cmd(
                     "export",
@@ -232,7 +232,7 @@ fn build() -> Guide {
             ),
             cmd(
                 "upload",
-                "Upload a .cap project or video file to your personal Cap library; returns a shareable link. Authenticates via Cap Desktop's login or CAP_API_KEY. To upload to a Cap Infra developer app use `developers videos upload`.",
+                "Upload a .cap project or video file to your personal Cap library; returns a shareable link. Authenticates via Cap Desktop's login or CAP_API_KEY. A Studio project's captions and markers are then sent as the Cap's transcript and chapters (--no-captions, --no-chapters skip them); for an MP4 pass --captions <file.vtt> and --chapters <chapters.json>. JSON adds captions and chapters objects with status sent|skipped|failed (reason none|disabled|unsupported_server); a failed caption or chapter write never fails the upload. To upload to a Cap Infra developer app use `developers videos upload`.",
                 OutputMode::SingleJson,
                 &[],
             ),
@@ -275,6 +275,12 @@ fn build() -> Guide {
             cmd(
                 "caps process|transcript-replace",
                 "Explicitly start owner-authorized processing or replace a transcript with optimistic revision checking.",
+                OutputMode::SingleJson,
+                &[],
+            ),
+            cmd(
+                "caps transcript-set|chapters-set",
+                "Set an uploaded Cap's transcript from a WebVTT file or cue JSON, or replace its chapters from chapters JSON (--clear removes them). Needs --yes or an interactive confirmation.",
                 OutputMode::SingleJson,
                 &[],
             ),
@@ -425,6 +431,12 @@ fn build() -> Guide {
             cmd(
                 "project frame",
                 "Render a PNG to a new --output file. Choose --frame <zero-based index> or --time <seconds>. For a contact sheet, pass --samples <2–16> or --frames 0,29,30,31. Match --fps and --resolution to export. Returns frame, time, fps, totalFrames, dimensions, sourceTime and transition details. --source reveals original footage before cuts and redactions.",
+                OutputMode::SingleJson,
+                &[],
+            ),
+            cmd(
+                "project captions|chapters",
+                "Write a Studio project's captions (--format vtt|srt|json) or its markers as chapters (--format vtt|json|ffmetadata), timed to the edited timeline, to stdout or -o <file>. json is the exact Cap API body ({\"cues\":[...]} or {\"chapters\":[...]}). With --json the result is wrapped with count, durationMs, the items and, without -o, content.",
                 OutputMode::SingleJson,
                 &[],
             ),

@@ -33,6 +33,8 @@ enum CapsCommands {
     Import(ImportArgs),
     Transcript(TranscriptArgs),
     TranscriptReplace(TranscriptReplaceArgs),
+    TranscriptSet(TranscriptSetArgs),
+    ChaptersSet(ChaptersSetArgs),
     Download(DownloadArgs),
     Duplicate(CapOperationArgs),
     Delete(CapOperationArgs),
@@ -214,6 +216,34 @@ struct TranscriptReplaceArgs {
     input: PathBuf,
     #[arg(long)]
     expected_revision: Option<String>,
+    #[arg(long)]
+    yes: bool,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+}
+
+#[derive(Args)]
+struct TranscriptSetArgs {
+    cap: String,
+    /// A WebVTT file, or cue JSON ({"cues":[{"startMs","endMs","text"}]} or a bare array)
+    #[arg(long)]
+    input: PathBuf,
+    #[arg(long)]
+    yes: bool,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+}
+
+#[derive(Args)]
+#[command(group(ArgGroup::new("chapters").required(true).args(["input", "clear"])))]
+struct ChaptersSetArgs {
+    cap: String,
+    /// Chapters JSON ({"chapters":[{"title","startMs"}]} or a bare array), as `cap project chapters --format json` writes
+    #[arg(long)]
+    input: Option<PathBuf>,
+    /// Remove every chapter from the Cap
+    #[arg(long)]
+    clear: bool,
     #[arg(long)]
     yes: bool,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
@@ -740,6 +770,19 @@ impl AgentClient {
         idempotency_key: Option<&str>,
         user_confirmed: bool,
     ) -> Result<Response, AgentApiError> {
+        self.request_with_status(method, path, body, idempotency_key, user_confirmed)
+            .await
+            .map_err(|(_, error)| error)
+    }
+
+    async fn request_with_status(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<AgentRequestBody<'_>>,
+        idempotency_key: Option<&str>,
+        user_confirmed: bool,
+    ) -> Result<Response, (Option<StatusCode>, AgentApiError)> {
         let mut attempt = 0_u32;
         loop {
             let mut request = self
@@ -779,7 +822,7 @@ impl AgentClient {
                         "Cap could not be reached. Check the network and CAP_SERVER_URL, then retry.",
                     );
                     if attempt >= 2 {
-                        return Err(error);
+                        return Err((None, error));
                     }
                     tokio::time::sleep(Duration::from_millis(error.retry_after_ms.unwrap_or(500)))
                         .await;
@@ -796,7 +839,7 @@ impl AgentClient {
                 || status == StatusCode::TOO_MANY_REQUESTS
                 || status.is_server_error();
             if !retryable || attempt >= 2 {
-                return Err(error);
+                return Err((Some(status), error));
             }
             let delay = error
                 .retry_after_ms
@@ -853,6 +896,33 @@ impl AgentClient {
         .json()
         .await
         .map_err(|error| AgentApiError::local("TEMPORARY_UNAVAILABLE", error.to_string()))
+    }
+
+    pub async fn mutate_json_confirmed_if_supported(
+        &self,
+        method: Method,
+        path: &str,
+        body: &Value,
+    ) -> Result<Option<Value>, AgentApiError> {
+        let idempotency_key = uuid::Uuid::new_v4().to_string();
+        match self
+            .request_with_status(
+                method,
+                path,
+                Some(AgentRequestBody::Json(body)),
+                Some(&idempotency_key),
+                true,
+            )
+            .await
+        {
+            Ok(response) => {
+                response.json().await.map(Some).map_err(|error| {
+                    AgentApiError::local("TEMPORARY_UNAVAILABLE", error.to_string())
+                })
+            }
+            Err((Some(StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED), _)) => Ok(None),
+            Err((_, error)) => Err(error),
+        }
     }
 
     async fn mutate_text_confirmed(
@@ -930,6 +1000,46 @@ impl AgentClient {
         }
         Some(grant.value)
     }
+}
+
+fn missing_endpoint_hint(error: AgentApiError) -> AgentApiError {
+    if error.code == "NOT_FOUND" || error.message.contains("HTTP 405") {
+        error.with_hint(
+            "Check the Cap id. Cap servers older than this CLI do not accept this command.",
+        )
+    } else {
+        error
+    }
+}
+
+async fn set_transcript(
+    client: &AgentClient,
+    id: &str,
+    captions: &crate::sidecars::CaptionsPayload,
+) -> Result<Value, AgentApiError> {
+    client
+        .mutate_json_confirmed(
+            Method::POST,
+            &format!("/caps/{id}/transcript"),
+            &captions.body(),
+        )
+        .await
+        .map_err(missing_endpoint_hint)
+}
+
+async fn set_chapters(
+    client: &AgentClient,
+    id: &str,
+    chapters: &[cap_project::chapters::Chapter],
+) -> Result<Value, AgentApiError> {
+    client
+        .mutate_json_confirmed(
+            Method::PUT,
+            &format!("/caps/{id}/chapters"),
+            &cap_project::chapters::chapters_json(chapters),
+        )
+        .await
+        .map_err(missing_endpoint_hint)
 }
 
 pub fn cap_id(value: &str) -> Result<String, AgentApiError> {
@@ -1169,6 +1279,8 @@ impl CapsArgs {
             },
             CapsCommands::Transcript(_) | CapsCommands::Download(_) => OutputFormat::Text,
             CapsCommands::TranscriptReplace(args) => args.format,
+            CapsCommands::TranscriptSet(args) => args.format,
+            CapsCommands::ChaptersSet(args) => args.format,
             CapsCommands::Duplicate(args) | CapsCommands::Delete(args) => args.format,
             CapsCommands::Password(args) => match &args.command {
                 PasswordCommands::Set(args) => args.format,
@@ -1446,6 +1558,45 @@ impl CapsArgs {
                         }),
                     )
                     .await?;
+                print_value(&value, resolve_format(global_json, args.format))
+                    .map_err(|message| AgentApiError::local("TEMPORARY_UNAVAILABLE", message))
+            }
+            CapsCommands::TranscriptSet(args) => {
+                let id = cap_id(&args.cap)?;
+                let metadata = tokio::fs::metadata(&args.input)
+                    .await
+                    .map_err(|error| AgentApiError::local("INVALID_REQUEST", error.to_string()))?;
+                if metadata.len() > 12 * 1024 * 1024 {
+                    return Err(AgentApiError::local(
+                        "INVALID_REQUEST",
+                        "Transcript input must not exceed 12 MiB",
+                    ));
+                }
+                let captions = crate::sidecars::read_captions_file(&args.input)
+                    .map_err(|message| AgentApiError::local("INVALID_REQUEST", message))?;
+                confirmation::require(args.yes, "Set the Cap transcript")
+                    .map_err(|message| AgentApiError::local("INVALID_REQUEST", message))?;
+                let value = set_transcript(&client, &id, &captions).await?;
+                print_value(&value, resolve_format(global_json, args.format))
+                    .map_err(|message| AgentApiError::local("TEMPORARY_UNAVAILABLE", message))
+            }
+            CapsCommands::ChaptersSet(args) => {
+                let id = cap_id(&args.cap)?;
+                let chapters = match &args.input {
+                    Some(input) => crate::sidecars::read_chapters_file(input)
+                        .map_err(|message| AgentApiError::local("INVALID_REQUEST", message))?,
+                    None => Vec::new(),
+                };
+                confirmation::require(
+                    args.yes,
+                    if chapters.is_empty() {
+                        "Remove the Cap chapters"
+                    } else {
+                        "Replace the Cap chapters"
+                    },
+                )
+                .map_err(|message| AgentApiError::local("INVALID_REQUEST", message))?;
+                let value = set_chapters(&client, &id, &chapters).await?;
                 print_value(&value, resolve_format(global_json, args.format))
                     .map_err(|message| AgentApiError::local("TEMPORARY_UNAVAILABLE", message))
             }

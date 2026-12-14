@@ -67,6 +67,7 @@ use gpui::{
     div, point, prelude::FluentBuilder, px, svg,
 };
 
+use crate::caption_export::CaptionFormatLabel as _;
 use crate::i18n::tr;
 use crate::theme::LocaleFont as _;
 use crate::{

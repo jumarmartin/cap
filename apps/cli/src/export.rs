@@ -17,6 +17,8 @@ mod studio_output;
 pub(crate) use studio_output::ExportStage;
 use studio_output::StudioOutput;
 
+use crate::sidecars::{CaptionsArg, ExportSidecarRequest, ExportSidecarResult};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum ExportFormat {
     Mp4,
@@ -56,7 +58,14 @@ NOTE: here --format selects the CONTAINER (mp4/gif/mov), NOT the output mode. Fo
 output pass --json (the global flag), which streams NDJSON progress + completion events to stdout.
 The NDJSON uses PascalCase type tags and snake_case fields ({\"type\":\"Progress\",\"rendered_count\":N,
 \"total_frames\":N} then {\"type\":\"Completed\",\"path\":\"...\"}); on failure a final
-{\"type\":\"Error\",\"error\":\"...\"} is emitted. Batch runs also emit {\"type\":\"FileStarted\",...} and {\"type\":\"FileFailed\",...} per project plus a closing {\"type\":\"BatchCompleted\",...}.")]
+{\"type\":\"Error\",\"error\":\"...\"} is emitted. Batch runs also emit {\"type\":\"FileStarted\",...} and {\"type\":\"FileFailed\",...} per project plus a closing {\"type\":\"BatchCompleted\",...}.
+
+--captions vtt|srt writes the project's captions next to the video as '<output stem>.vtt' or '.srt'.
+--chapters embeds the project's markers as chapters in an MP4 or MOV and writes them to
+'<output stem>.chapters.vtt'; a GIF gets the chapters file only. Timings follow the edited timeline.
+With several projects each export gets its own files beside its video. A project without captions or
+markers, or an Instant recording, is exported anyway with a warning. The Completed event then adds
+captions_path, cue_count, chapters_path and chapter_count for the files written.")]
 pub struct Export {
     /// One or more '.cap' project directories (as produced by `cap record`)
     #[arg(required = true, num_args = 1..)]
@@ -115,6 +124,27 @@ struct ExportInput {
         help = "Require a finished recording and skip all recording recovery and repair"
     )]
     no_recovery: bool,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "FORMAT",
+        help = "Also write the project's captions next to the video as '<output stem>.vtt' or '.srt'"
+    )]
+    captions: Option<CaptionsArg>,
+    #[arg(
+        long,
+        help = "Embed the project's markers as chapters (MP4/MOV) and write '<output stem>.chapters.vtt'"
+    )]
+    chapters: bool,
+}
+
+impl ExportInput {
+    fn sidecars(self) -> ExportSidecarRequest {
+        ExportSidecarRequest {
+            captions: self.captions.map(Into::into),
+            chapters: self.chapters,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -204,6 +234,13 @@ impl CliExportSettings {
             Self::Mov(_) => "mov",
         }
     }
+
+    fn carries_chapters(&self) -> bool {
+        match self {
+            Self::Mp4(_) | Self::Mov(_) => true,
+            Self::Gif(_) => false,
+        }
+    }
 }
 
 enum PreparedExport {
@@ -217,6 +254,15 @@ impl PreparedExport {
         match self {
             Self::Mp4(_, base) => base.total_frames(fps),
             Self::Gif(_, base) | Self::Mov(_, base) => base.total_frames(fps),
+        }
+    }
+
+    fn sidecars(&self) -> (cap_project::ProjectSidecars, Option<usize>) {
+        let title = cap_project::default_chapter_title;
+        match self {
+            Self::Mp4(_, base) => (base.sidecars(title), Some(base.container_chapter_count())),
+            Self::Mov(_, base) => (base.sidecars(title), Some(base.container_chapter_count())),
+            Self::Gif(_, base) => (base.sidecars(title), None),
         }
     }
 
@@ -439,6 +485,14 @@ enum ExportProgressMessage<'a> {
         path: &'a std::path::Path,
         #[serde(skip_serializing_if = "Option::is_none")]
         warning: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        captions_path: Option<&'a std::path::Path>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cue_count: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        chapters_path: Option<&'a std::path::Path>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        chapter_count: Option<usize>,
     },
     FileStarted {
         path: &'a std::path::Path,
@@ -705,6 +759,7 @@ impl Export {
         completion_json: bool,
         stdout: &Arc<Mutex<std::io::Stdout>>,
     ) -> Result<(), String> {
+        let sidecars = input.sidecars();
         if !input.no_recovery {
             ensure_remuxed(project_path.to_path_buf()).await?;
         }
@@ -729,7 +784,7 @@ impl Export {
                 project_path.to_path_buf(),
                 output,
                 &settings,
-                input.no_recovery,
+                input,
                 progress_json,
                 completion_json,
                 stdout,
@@ -753,10 +808,12 @@ impl Export {
             .builder(project_path.to_path_buf())?
             .with_config(config)
             .with_screen_enhancement(input.enhance_screen)
-            .with_force_ffmpeg_decoder(force_ffmpeg_decoder);
+            .with_force_ffmpeg_decoder(force_ffmpeg_decoder)
+            .with_chapters(sidecars.chapters && settings.carries_chapters());
 
         let exporter = settings.prepare(builder).await?;
         let total_frames = exporter.total_frames(settings.fps());
+        let project_sidecars = (!sidecars.is_empty()).then(|| exporter.sidecars());
 
         if progress_json {
             emit_export_message(
@@ -791,19 +848,23 @@ impl Export {
 
         let staged = exporter.export(on_progress).await?;
         let output_path = output.publish(staged, rendered.load(Ordering::Relaxed), total_frames)?;
+        let written = match &project_sidecars {
+            Some((project_sidecars, embedded)) => crate::sidecars::write_export_sidecars(
+                &output_path,
+                project_sidecars,
+                sidecars,
+                *embedded,
+            )?,
+            None => ExportSidecarResult::default(),
+        };
 
         if progress_json || completion_json {
-            emit_export_message(
-                stdout,
-                &ExportProgressMessage::Completed {
-                    path: &output_path,
-                    warning: None,
-                },
-            )?;
+            emit_completed(stdout, &output_path, written.warning().as_deref(), &written)?;
         } else {
             // Default callers pass no JSON flag; the resolved path is otherwise invisible (the
             // tracing log below is gated behind --log-level), so emit it to stdout unconditionally.
             println!("Exported video to {}", output_path.display());
+            print_sidecars(&written);
         }
 
         info!("Exported video to '{}'", output_path.display());
@@ -828,6 +889,10 @@ impl Export {
             Some("--quality")
         } else if self.optimize_filesize {
             Some("--optimize-filesize")
+        } else if self.input.captions.is_some() {
+            Some("--captions")
+        } else if self.input.chapters {
+            Some("--chapters")
         } else {
             None
         }
@@ -907,6 +972,10 @@ impl Export {
                 &ExportProgressMessage::Completed {
                     path: &output,
                     warning: None,
+                    captions_path: None,
+                    cue_count: None,
+                    chapters_path: None,
+                    chapter_count: None,
                 },
             )?;
         } else {
@@ -1373,7 +1442,7 @@ async fn export_instant_project(
     project_path: PathBuf,
     output: Option<PathBuf>,
     settings: &CliExportSettings,
-    no_recovery: bool,
+    input: ExportInput,
     progress_json: bool,
     completion_json: bool,
     stdout: &Arc<Mutex<std::io::Stdout>>,
@@ -1390,7 +1459,7 @@ async fn export_instant_project(
     if let Some(message) = before {
         eprintln!("Warning: {message}");
     }
-    let source_path = if no_recovery {
+    let source_path = if input.no_recovery {
         tokio::task::spawn_blocking(move || completed_instant_output(&project_path))
             .await
             .map_err(|error| error.to_string())??
@@ -1430,16 +1499,25 @@ async fn export_instant_project(
         )?;
     }
 
+    let written = ExportSidecarResult {
+        warnings: if input.sidecars().is_empty() {
+            Vec::new()
+        } else {
+            vec![INSTANT_SIDECARS_WARNING.to_string()]
+        },
+        ..Default::default()
+    };
+    let warning = match (warning, written.warning()) {
+        (Some(warning), Some(sidecars)) => Some(format!("{warning} {sidecars}")),
+        (Some(warning), None) => Some(warning.to_string()),
+        (None, sidecars) => sidecars,
+    };
+
     if progress_json || completion_json {
-        emit_export_message(
-            stdout,
-            &ExportProgressMessage::Completed {
-                path: &output_path,
-                warning,
-            },
-        )?;
+        emit_completed(stdout, &output_path, warning.as_deref(), &written)?;
     } else {
         println!("Exported video to {}", output_path.display());
+        print_sidecars(&written);
     }
 
     info!("Exported instant video to '{}'", output_path.display());
@@ -1545,6 +1623,39 @@ impl ExportPreview {
     }
 }
 
+const INSTANT_SIDECARS_WARNING: &str = "Instant recordings have no editable captions or markers; no caption or chapter files were written.";
+
+fn emit_completed(
+    stdout: &Arc<Mutex<std::io::Stdout>>,
+    path: &Path,
+    warning: Option<&str>,
+    written: &ExportSidecarResult,
+) -> Result<(), String> {
+    emit_export_message(
+        stdout,
+        &ExportProgressMessage::Completed {
+            path,
+            warning,
+            captions_path: written.captions_path.as_deref(),
+            cue_count: written.cue_count,
+            chapters_path: written.chapters_path.as_deref(),
+            chapter_count: written.chapter_count,
+        },
+    )
+}
+
+fn print_sidecars(written: &ExportSidecarResult) {
+    if let (Some(path), Some(count)) = (&written.captions_path, written.cue_count) {
+        println!("Wrote {count} captions to {}", path.display());
+    }
+    if let (Some(path), Some(count)) = (&written.chapters_path, written.chapter_count) {
+        println!("Wrote {count} chapters to {}", path.display());
+    }
+    for warning in &written.warnings {
+        eprintln!("Warning: {warning}");
+    }
+}
+
 fn emit_export_message(
     stdout: &Arc<Mutex<std::io::Stdout>>,
     message: &ExportProgressMessage<'_>,
@@ -1566,7 +1677,15 @@ mod tests {
     fn only_affected_exports_include_a_warning() {
         let path = Path::new("copy.mp4");
         let result = |warning| {
-            serde_json::to_value(ExportProgressMessage::Completed { path, warning }).unwrap()
+            serde_json::to_value(ExportProgressMessage::Completed {
+                path,
+                warning,
+                captions_path: None,
+                cue_count: None,
+                chapters_path: None,
+                chapter_count: None,
+            })
+            .unwrap()
         };
         assert_eq!(
             result(None),

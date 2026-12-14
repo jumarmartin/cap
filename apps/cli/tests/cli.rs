@@ -4470,3 +4470,620 @@ fn auth_status_and_caps_keep_using_the_stored_login_without_env() {
     assert_eq!(status["source"], "file");
     assert_eq!(status["server"], stored.url.as_str());
 }
+
+#[derive(Clone, Debug)]
+struct SeenRequest {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl SeenRequest {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+}
+
+struct SidecarServer {
+    url: String,
+    requests: Arc<std::sync::Mutex<Vec<SeenRequest>>>,
+}
+
+impl SidecarServer {
+    fn start(route: impl Fn(&str, &str, &str) -> (u16, String) + Send + 'static) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = requests.clone();
+        let base = url.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut headers = Vec::new();
+                let mut length = 0_usize;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                        headers.push((name.trim().to_string(), value.trim().to_string()));
+                    }
+                }
+                let mut body = vec![0; length];
+                if reader.read_exact(&mut body).is_err() {
+                    continue;
+                }
+                let mut parts = request_line.split_whitespace();
+                let method = parts.next().unwrap_or_default().to_string();
+                let target = parts.next().unwrap_or_default().to_string();
+                let (status, payload) = route(&base, &method, &target);
+                log.lock().unwrap().push(SeenRequest {
+                    method,
+                    target,
+                    headers,
+                    body,
+                });
+                let reason = match status {
+                    200 => "OK",
+                    404 => "Not Found",
+                    405 => "Method Not Allowed",
+                    _ => "Error",
+                };
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        Self { url, requests }
+    }
+
+    fn requests(&self) -> Vec<SeenRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    fn find(&self, method: &str, target: &str) -> Option<SeenRequest> {
+        self.requests()
+            .into_iter()
+            .find(|request| request.method == method && request.target == target)
+    }
+}
+
+fn upload_route(
+    sidecars: (u16, u16),
+) -> impl Fn(&str, &str, &str) -> (u16, String) + Send + 'static {
+    move |base, method, target| {
+        match (method, target) {
+        ("POST", "/api/v1/uploads") => (
+            200,
+            serde_json::json!({
+                "id": "cap_test",
+                "shareUrl": format!("{base}/s/cap_test"),
+                "rawFileKey": "raw/cap_test",
+                "upload": { "type": "put", "url": format!("{base}/storage"), "headers": {} }
+            })
+            .to_string(),
+        ),
+        ("PUT", "/storage") => (200, String::new()),
+        ("POST", "/api/v1/uploads/cap_test/complete") => (200, "{}".into()),
+        ("GET", target) if target.starts_with("/api/desktop/video/create?") => {
+            (200, r#"{"id":"cap_test"}"#.into())
+        }
+        ("POST", "/api/upload/signed") => (
+            200,
+            serde_json::json!({ "presignedPutData": { "url": format!("{base}/storage") } })
+                .to_string(),
+        ),
+        ("POST", "/api/v1/caps/cap_test/transcript") => match sidecars.0 {
+            200 => (
+                200,
+                r#"{"id":"cap_test","revision":"r1","cueCount":2,"updatedAt":"2026-12-13T00:00:00.000Z","requestId":"req_1"}"#.into(),
+            ),
+            status => (status, String::new()),
+        },
+        ("PUT", "/api/v1/caps/cap_test/chapters") => match sidecars.1 {
+            200 => (
+                200,
+                r#"{"id":"cap_test","chapterCount":2,"updatedAt":"2026-12-13T00:00:00.000Z","requestId":"req_2"}"#.into(),
+            ),
+            status => (status, String::new()),
+        },
+        _ => (
+            404,
+            r#"{"code":"NOT_FOUND","message":"Not found","retryable":false}"#.into(),
+        ),
+    }
+    }
+}
+
+const SIDECAR_VTT: &str =
+    "WEBVTT\n\n00:00:00.000 --> 00:00:00.400\nhello\n\n00:00:00.500 --> 00:00:00.900\nworld\n";
+
+fn sidecar_files(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let video = dir.join("clip.mp4");
+    write_test_media(&video);
+    let captions = dir.join("clip.vtt");
+    std::fs::write(&captions, SIDECAR_VTT).unwrap();
+    let chapters = dir.join("chapters.json");
+    std::fs::write(
+        &chapters,
+        r#"[{"title":"Intro","startMs":0},{"title":"Demo","startMs":500}]"#,
+    )
+    .unwrap();
+    (video, captions, chapters)
+}
+
+fn assert_confirmed_sidecar(request: &SeenRequest, token: &str) {
+    assert_eq!(
+        request.header("authorization"),
+        Some(format!("Bearer {token}").as_str())
+    );
+    assert_eq!(request.header("x-cap-confirmation"), Some("user"));
+    assert!(
+        request
+            .header("idempotency-key")
+            .is_some_and(|key| !key.is_empty())
+    );
+}
+
+#[test]
+fn upload_sends_captions_and_chapters_on_both_credential_paths() {
+    let legacy_key = "0f3c7a52-6d1e-4b8a-9c2f-5e7d1a9b3c4d";
+    for (variable, token, first) in [
+        (
+            "CAP_AGENT_TOKEN",
+            "cap_cli_synthetic_test_token",
+            ("POST", "/api/v1/uploads"),
+        ),
+        ("CAP_API_KEY", legacy_key, ("POST", "/api/upload/signed")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (video, captions, chapters) = sidecar_files(dir.path());
+        let server = SidecarServer::start(upload_route((200, 200)));
+        let output = cap()
+            .args([
+                "upload",
+                video.to_str().unwrap(),
+                "--captions",
+                captions.to_str().unwrap(),
+                "--chapters",
+                chapters.to_str().unwrap(),
+                "--json",
+            ])
+            .env(variable, token)
+            .env("CAP_SERVER_URL", &server.url)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let result = parse_json(&output);
+        assert_eq!(result["type"], "uploaded");
+        assert_eq!(result["id"], "cap_test");
+        assert_eq!(
+            result["captions"],
+            serde_json::json!({ "status": "sent", "cueCount": 2 })
+        );
+        assert_eq!(
+            result["chapters"],
+            serde_json::json!({ "status": "sent", "chapterCount": 2 })
+        );
+        assert!(server.find(first.0, first.1).is_some(), "{variable}");
+        let transcript = server
+            .find("POST", "/api/v1/caps/cap_test/transcript")
+            .unwrap();
+        assert_confirmed_sidecar(&transcript, token);
+        assert_eq!(transcript.json(), serde_json::json!({ "vtt": SIDECAR_VTT }));
+        let chapters = server
+            .find("PUT", "/api/v1/caps/cap_test/chapters")
+            .unwrap();
+        assert_confirmed_sidecar(&chapters, token);
+        assert_eq!(
+            chapters.json(),
+            serde_json::json!({ "chapters": [
+                { "title": "Intro", "startMs": 0 },
+                { "title": "Demo", "startMs": 500 }
+            ] })
+        );
+        let order = server
+            .requests()
+            .iter()
+            .map(|request| request.target.clone())
+            .collect::<Vec<_>>();
+        let storage = order
+            .iter()
+            .position(|target| target == "/storage")
+            .unwrap();
+        let transcript = order
+            .iter()
+            .position(|target| target == "/api/v1/caps/cap_test/transcript")
+            .unwrap();
+        assert!(storage < transcript, "{order:?}");
+    }
+}
+
+#[test]
+fn upload_treats_a_server_without_the_endpoints_as_unsupported() {
+    for statuses in [(404, 405), (405, 404)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (video, captions, chapters) = sidecar_files(dir.path());
+        let server = SidecarServer::start(upload_route(statuses));
+        let output = cap()
+            .args([
+                "upload",
+                video.to_str().unwrap(),
+                "--captions",
+                captions.to_str().unwrap(),
+                "--chapters",
+                chapters.to_str().unwrap(),
+                "--json",
+            ])
+            .env("CAP_AGENT_TOKEN", "cap_cli_synthetic_test_token")
+            .env("CAP_SERVER_URL", &server.url)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let result = parse_json(&output);
+        assert_eq!(result["link"], format!("{}/s/cap_test", server.url));
+        for key in ["captions", "chapters"] {
+            assert_eq!(
+                result[key],
+                serde_json::json!({ "status": "skipped", "reason": "unsupported_server" })
+            );
+        }
+    }
+}
+
+#[test]
+fn upload_reports_a_failed_sidecar_without_failing_and_prints_the_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let (video, captions, _) = sidecar_files(dir.path());
+    let server = SidecarServer::start(upload_route((400, 200)));
+    let output = cap()
+        .args([
+            "upload",
+            video.to_str().unwrap(),
+            "--captions",
+            captions.to_str().unwrap(),
+        ])
+        .env("CAP_AGENT_TOKEN", "cap_cli_synthetic_test_token")
+        .env("CAP_SERVER_URL", &server.url)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), format!("{}/s/cap_test\n", server.url));
+    let text = stderr(&output);
+    assert!(text.contains("Captions: failed"), "{text}");
+    assert!(text.contains("Chapters: none to send"), "{text}");
+    assert!(
+        server
+            .find("PUT", "/api/v1/caps/cap_test/chapters")
+            .is_none()
+    );
+}
+
+fn captioned_project(dir: &Path) -> std::path::PathBuf {
+    let project = dir.join("recording.cap");
+    write_test_media(&project.join("content/display.mp4"));
+    write_single_segment_meta(&project);
+    std::fs::write(
+        project.join("project-config.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "captions": {
+                "segments": [
+                    { "id": "a", "start": 0.1, "end": 0.4, "text": "hello & <you>" },
+                    { "id": "b", "start": 0.5, "end": 0.8, "text": "world" }
+                ],
+                "settings": { "enabled": true, "fadeDuration": 0.0 },
+                "sourceTimed": true
+            },
+            "markers": [
+                { "id": "m2", "recordingSegment": 0, "time": 0.5, "label": "Demo" },
+                { "id": "m1", "recordingSegment": 0, "time": 0.0, "label": "" }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    project
+}
+
+#[test]
+fn project_captions_and_chapters_follow_the_edited_timeline() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = captioned_project(dir.path());
+    let path = project.to_str().unwrap();
+
+    let vtt = run(&["project", "captions", path]);
+    assert!(vtt.status.success(), "stderr: {}", stderr(&vtt));
+    assert_eq!(
+        stdout(&vtt),
+        "WEBVTT\n\n1\n00:00:00.100 --> 00:00:00.400\nhello &amp; &lt;you&gt;\n\n2\n00:00:00.500 --> 00:00:00.800\nworld\n"
+    );
+
+    let json = run(&["project", "captions", path, "--format", "json"]);
+    assert!(json.status.success(), "stderr: {}", stderr(&json));
+    assert_eq!(
+        parse_json(&json),
+        serde_json::json!({ "cues": [
+            { "startMs": 100, "endMs": 400, "text": "hello & <you>" },
+            { "startMs": 500, "endMs": 800, "text": "world" }
+        ] })
+    );
+
+    let wrapped = run(&["--json", "project", "chapters", path, "--format", "json"]);
+    assert!(wrapped.status.success(), "stderr: {}", stderr(&wrapped));
+    let wrapped = parse_json(&wrapped);
+    assert_eq!(wrapped["count"], 2);
+    assert_eq!(wrapped["durationMs"], 1000);
+    assert_eq!(
+        wrapped["chapters"],
+        serde_json::json!([
+            { "title": "Chapter 1", "startMs": 0 },
+            { "title": "Demo", "startMs": 500 }
+        ])
+    );
+    let content: Value = serde_json::from_str(wrapped["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        content,
+        serde_json::json!({ "chapters": wrapped["chapters"] })
+    );
+
+    let file = dir.path().join("chapters.ffmetadata");
+    let written = run(&[
+        "project",
+        "chapters",
+        path,
+        "--format",
+        "ffmetadata",
+        "-o",
+        file.to_str().unwrap(),
+    ]);
+    assert!(written.status.success(), "stderr: {}", stderr(&written));
+    assert!(stdout(&written).contains("Wrote 2 chapters"));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        ";FFMETADATA1\n\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=500\ntitle=Chapter 1\n\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=500\nEND=1000\ntitle=Demo\n"
+    );
+}
+
+#[test]
+fn project_upload_sends_its_own_cues_and_honours_no_captions() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = captioned_project(dir.path());
+    write_test_media(&project.join("output/result.mp4"));
+    for no_captions in [false, true] {
+        let server = SidecarServer::start(upload_route((200, 200)));
+        let mut args = vec!["upload", project.to_str().unwrap(), "--json"];
+        if no_captions {
+            args.push("--no-captions");
+        }
+        let output = cap()
+            .args(&args)
+            .env("CAP_AGENT_TOKEN", "cap_cli_synthetic_test_token")
+            .env("CAP_SERVER_URL", &server.url)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let result = parse_json(&output);
+        let transcript = server.find("POST", "/api/v1/caps/cap_test/transcript");
+        if no_captions {
+            assert_eq!(
+                result["captions"],
+                serde_json::json!({ "status": "skipped", "reason": "disabled" })
+            );
+            assert!(transcript.is_none());
+        } else {
+            assert_eq!(result["captions"]["status"], "sent");
+            assert_eq!(
+                transcript.unwrap().json(),
+                serde_json::json!({ "cues": [
+                    { "startMs": 100, "endMs": 400, "text": "hello & <you>" },
+                    { "startMs": 500, "endMs": 800, "text": "world" }
+                ] })
+            );
+        }
+        assert_eq!(
+            server
+                .find("PUT", "/api/v1/caps/cap_test/chapters")
+                .unwrap()
+                .json(),
+            serde_json::json!({ "chapters": [
+                { "title": "Chapter 1", "startMs": 0 },
+                { "title": "Demo", "startMs": 500 }
+            ] })
+        );
+    }
+}
+
+#[test]
+fn caps_transcript_set_and_chapters_set_send_confirmed_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, captions, chapters) = sidecar_files(dir.path());
+    let cues = dir.path().join("cues.json");
+    std::fs::write(&cues, r#"[{"startMs":0,"endMs":400,"text":"hi"}]"#).unwrap();
+    let token = "cap_cli_synthetic_test_token";
+    for (args, method, body) in [
+        (
+            vec![
+                "caps",
+                "transcript-set",
+                "cap_test",
+                "--input",
+                captions.to_str().unwrap(),
+            ],
+            "POST",
+            serde_json::json!({ "vtt": SIDECAR_VTT }),
+        ),
+        (
+            vec![
+                "caps",
+                "transcript-set",
+                "cap_test",
+                "--input",
+                cues.to_str().unwrap(),
+            ],
+            "POST",
+            serde_json::json!({ "cues": [{ "startMs": 0, "endMs": 400, "text": "hi" }] }),
+        ),
+        (
+            vec![
+                "caps",
+                "chapters-set",
+                "cap_test",
+                "--input",
+                chapters.to_str().unwrap(),
+            ],
+            "PUT",
+            serde_json::json!({ "chapters": [
+                { "title": "Intro", "startMs": 0 },
+                { "title": "Demo", "startMs": 500 }
+            ] }),
+        ),
+        (
+            vec!["caps", "chapters-set", "cap_test", "--clear"],
+            "PUT",
+            serde_json::json!({ "chapters": [] }),
+        ),
+    ] {
+        let refused = cap()
+            .args(&args)
+            .args(["--format", "json"])
+            .env("CAP_AGENT_TOKEN", token)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(1));
+        assert_eq!(parse_json(&refused)["code"], "INVALID_REQUEST");
+
+        let server = SidecarServer::start(upload_route((200, 200)));
+        let output = cap()
+            .args(&args)
+            .args(["--yes", "--json"])
+            .env("CAP_AGENT_TOKEN", token)
+            .env("CAP_SERVER_URL", &server.url)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(requests[0].method, method);
+        assert!(requests[0].target.starts_with("/api/v1/caps/cap_test/"));
+        assert_confirmed_sidecar(&requests[0], token);
+        assert_eq!(requests[0].json(), body);
+    }
+
+    let neither = run(&["caps", "chapters-set", "cap_test"]);
+    assert_eq!(neither.status.code(), Some(2));
+}
+
+#[test]
+fn guide_and_help_list_captions_and_chapters() {
+    let guide = run(&["guide", "--json"]);
+    let commands = serde_json::to_string(&parse_json(&guide)["commands"]).unwrap();
+    for name in [
+        "project captions|chapters",
+        "caps transcript-set|chapters-set",
+        "--no-captions",
+        "--captions vtt|srt",
+    ] {
+        assert!(commands.contains(name), "{name}");
+    }
+    for (args, flags) in [
+        (
+            &["upload", "--help"][..],
+            &["--no-captions", "--no-chapters", "--captions", "--chapters"][..],
+        ),
+        (&["export", "--help"][..], &["--captions", "--chapters"][..]),
+        (
+            &["caps", "--help"][..],
+            &["transcript-set", "chapters-set"][..],
+        ),
+        (&["project", "--help"][..], &["captions", "chapters"][..]),
+    ] {
+        let output = run(args);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        for flag in flags {
+            assert!(stdout(&output).contains(flag), "{args:?} {flag}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+fn export_writes_captions_and_chapters_beside_the_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = captioned_project(dir.path());
+    let output_path = dir.path().join("final.cut.mp4");
+    let export = run(&[
+        "export",
+        project.to_str().unwrap(),
+        "--output",
+        output_path.to_str().unwrap(),
+        "--captions",
+        "vtt",
+        "--chapters",
+        "--json",
+    ]);
+    assert!(export.status.success(), "stderr: {}", stderr(&export));
+    let completed = stdout(&export)
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["type"] == "Completed")
+        .unwrap();
+    let captions = dir.path().join("final.cut.vtt");
+    let chapters = dir.path().join("final.cut.chapters.vtt");
+    assert_eq!(completed["captions_path"], captions.to_str().unwrap());
+    assert_eq!(completed["cue_count"], 2);
+    assert_eq!(completed["chapters_path"], chapters.to_str().unwrap());
+    assert_eq!(completed["chapter_count"], 2);
+    assert!(completed.get("warning").is_none(), "{completed}");
+    assert!(
+        std::fs::read_to_string(chapters)
+            .unwrap()
+            .contains("00:00:00.500 --> 00:00:01.000\nDemo")
+    );
+    let probe = Command::new("ffprobe")
+        .args(["-v", "error", "-show_chapters", "-of", "json"])
+        .arg(&output_path)
+        .output()
+        .unwrap();
+    let probed: Value = serde_json::from_slice(&probe.stdout).unwrap();
+    assert_eq!(probed["chapters"].as_array().unwrap().len(), 2);
+    assert_eq!(probed["chapters"][1]["tags"]["title"], "Demo");
+
+    let plain = dir.path().join("plain.mp4");
+    let export = run(&[
+        "export",
+        project.to_str().unwrap(),
+        "--output",
+        plain.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(export.status.success(), "stderr: {}", stderr(&export));
+    assert!(!dir.path().join("plain.vtt").exists());
+    assert!(!dir.path().join("plain.chapters.vtt").exists());
+}

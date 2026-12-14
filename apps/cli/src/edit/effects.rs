@@ -159,7 +159,7 @@ fn entries(wallpapers: &[std::path::PathBuf]) -> Vec<Value> {
         append(
             "markers",
             json!({"id":"intro","recordingSegment":0,"time":0.5,"label":"Intro","color":"#418BFF"}),
-            json!({"time":"Source seconds within recordingSegment. Markers follow their footage."}),
+            json!({"time":"Source seconds within recordingSegment. Markers follow their footage.","chapters":"Markers on the edited timeline become chapters for `project chapters`, `export --chapters` and `upload`. An empty label becomes Chapter N."}),
         ),
         entry(
             "background",

@@ -408,22 +408,7 @@ pub(crate) fn prepare_timeline(
     studio: &cap_project::StudioRecordingMeta,
     recordings: &ProjectRecordingsMeta,
 ) {
-    let display_durations = recordings
-        .segments
-        .iter()
-        .map(|s| s.display.duration)
-        .collect::<Vec<_>>();
-    cap_export::synthesize_default_timeline(config, recordings);
-    cap_project::migrate_late_audio_alignment(config, studio, || display_durations.clone());
-    if config.clips.is_empty() {
-        config.clips = cap_editor::initial_clip_configuration(&meta.project_path, studio);
-    }
-    cap_project::clamp_timeline_to_sources(
-        config,
-        &cap_project::late_audio_trim_limits(studio, &display_durations),
-    );
-    cap_project::synchronize_legacy_keyboard(meta, config);
-    cap_project::synchronize_captions(config, &display_durations);
+    cap_export::sidecars::prepare_project_config(config, meta, studio, recordings);
 }
 
 fn prepare(

@@ -224,6 +224,7 @@ impl AutomationHost for CliAutomationHost {
             &output,
             Some(meta.pretty_name.clone()),
             organization_id,
+            Some(project_path),
         )
         .await?;
         tracing::info!(link = %link, "automation: upload complete");

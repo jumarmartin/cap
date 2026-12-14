@@ -92,6 +92,7 @@ impl MovExportSettings {
             VideoInfo::from_raw(RawVideoFormat::Rgba, output_size.0, output_size.1, fps);
 
         let sample_timing = base.sample_timing.clone();
+        let chapters = base.chapters.clone();
         let encoder_thread = tokio::task::spawn_blocking(move || {
             let _temporary_output_guard = encoder_temporary_output;
             if let Some(path) = &reserved_encoder_path {
@@ -100,7 +101,10 @@ impl MovExportSettings {
             let mut mov_encoder = MOVFile::init_with_reserved_path(
                 encoder_output_path,
                 reserved_encoder_path.as_deref(),
-                |output| ProResEncoder::builder(video_info).build(output),
+                |output| {
+                    cap_enc_ffmpeg::chapters::add_chapters(output, &chapters)?;
+                    ProResEncoder::builder(video_info).build(output)
+                },
             )
             .map_err(|e| ExportError::Other(format!("Failed to create MOV encoder: {e}")))?;
 

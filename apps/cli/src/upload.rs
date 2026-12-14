@@ -8,11 +8,28 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    OutputFormat, caps::AgentClient, credentials, export, instant_integrity, resolve_format,
+    OutputFormat,
+    caps::AgentClient,
+    credentials, export, instant_integrity, resolve_format,
+    sidecars::{
+        SidecarOutcome, SidecarReport, UploadSidecarOptions, UploadSidecars, send_upload_sidecars,
+    },
     write_json,
 };
 
 #[derive(Args)]
+#[command(
+    long_about = "Upload an MP4 file or a '.cap' project's exported video to Cap and print its share link.
+
+After the video upload completes, a '.cap' Studio project's captions are sent as the Cap's transcript
+and its markers (on the edited timeline) as the Cap's chapters. Pass --no-captions or --no-chapters to
+skip either. For a plain MP4, pass --captions <file.vtt> and --chapters <chapters.json> to send them.
+Because `cap upload` is an explicit user command, these two writes are sent as user-confirmed
+(X-Cap-Confirmation: user) without a further prompt. A failed caption or chapter write never fails the
+upload: the link is still printed, and each outcome is reported (JSON: `captions` and `chapters`
+members of the `uploaded` object; text: one line each on stderr). A Cap server without these endpoints
+reports them as skipped with reason `unsupported_server`."
+)]
 pub struct UploadArgs {
     /// Path to a video file (.mp4) or a '.cap' project directory to upload
     file: PathBuf,
@@ -25,6 +42,18 @@ pub struct UploadArgs {
     /// If the input is a '.cap' project with no exported video yet, export it first
     #[arg(long)]
     export: bool,
+    /// Do not send the project's captions as the Cap's transcript
+    #[arg(long)]
+    no_captions: bool,
+    /// Do not send the project's markers as the Cap's chapters
+    #[arg(long)]
+    no_chapters: bool,
+    /// Captions to send with the video: a WebVTT file, or cue JSON ({"cues":[{"startMs","endMs","text"}]}); replaces a project's own captions
+    #[arg(long, value_name = "FILE", conflicts_with = "no_captions")]
+    captions: Option<PathBuf>,
+    /// Chapters to send with the video: {"chapters":[{"title","startMs"}]} or a bare array; replaces a project's own markers
+    #[arg(long, value_name = "FILE", conflicts_with = "no_chapters")]
+    chapters: Option<PathBuf>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
 }
@@ -32,7 +61,12 @@ pub struct UploadArgs {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum UploadEvent<'a> {
-    Uploaded { id: &'a str, link: &'a str },
+    Uploaded {
+        id: &'a str,
+        link: &'a str,
+        captions: serde_json::Value,
+        chapters: serde_json::Value,
+    },
 }
 
 pub(crate) struct VideoMeta {
@@ -106,83 +140,62 @@ impl UploadArgs {
         }
     }
 
-    async fn run_inner(self, format: OutputFormat) -> Result<(), String> {
-        let file_path = self.resolve_upload_file().await?;
-        let meta = probe_video_meta(&file_path)?;
-        let use_agent = prefer_agent_upload()?;
-        // The agent upload API always creates a new Cap, so honoring --video-id there would
-        // silently upload to the wrong place. Fail loudly instead of scattering new videos.
-        if use_agent && self.video_id.is_some() {
-            return Err(
-                "--video-id is not supported with a CLI API key (cap_cli_) or agent login; it \
-                 requires Cap Desktop login or a legacy desktop CAP_API_KEY."
-                    .to_string(),
-            );
-        }
-        let (video_id, link) = if use_agent {
-            upload_file_with_agent(&file_path, self.name.as_deref(), &meta, None)
-                .await
-                .map_err(|error| {
-                    format!(
-                        "{error} Run `cap auth login` or sign in to Cap Desktop, or set CAP_API_KEY/CAP_AGENT_TOKEN."
-                    )
-                })?
-        } else {
-            match credentials::resolve() {
-                Ok(creds) => {
-                    let server = creds.server.clone();
-                    let http = Client::new();
-                    let auth = format!("Bearer {}", creds.api_key);
-                    instant_integrity::require_uploadable_file(&file_path)?;
-                    let video_id = create_video(
-                        &http,
-                        &server,
-                        &auth,
-                        &self.name,
-                        self.video_id,
-                        &meta,
-                        None,
-                    )
-                    .await?;
-                    let put_url = presign_put(&http, &server, &auth, &video_id, &meta).await?;
-                    upload_file(&http, &put_url, &file_path).await?;
-                    let link = format!("{server}/s/{video_id}");
-                    (video_id, link)
-                }
-                Err(legacy_error) => {
-                    if self.video_id.is_some() {
-                        return Err(format!(
-                            "{legacy_error} --video-id currently requires Cap Desktop login or a legacy desktop CAP_API_KEY"
-                        ));
-                    }
-                    upload_file_with_agent(&file_path, self.name.as_deref(), &meta, None)
-                        .await
-                        .map_err(|error| {
-                            format!(
-                                "{error} Run `cap auth login` or sign in to Cap Desktop, or set CAP_API_KEY/CAP_AGENT_TOKEN."
-                            )
-                        })?
-                }
-            }
-        };
-
-        instant_integrity::require_uploadable_file(&file_path)?;
-        let is_project = self.file.is_dir()
+    fn is_project(&self) -> bool {
+        self.file.is_dir()
             || self
                 .file
                 .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("cap"));
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cap"))
+    }
+
+    async fn run_inner(self, format: OutputFormat) -> Result<(), String> {
+        let file_path = self.resolve_upload_file().await?;
+        let is_project = self.is_project();
+        let sidecars = UploadSidecars::plan(
+            is_project.then_some(self.file.as_path()),
+            UploadSidecarOptions {
+                no_captions: self.no_captions,
+                no_chapters: self.no_chapters,
+                captions_file: self.captions.as_deref(),
+                chapters_file: self.chapters.as_deref(),
+            },
+        )?;
+        let meta = probe_video_meta(&file_path)?;
+        let uploaded = upload_with_credentials(
+            &file_path,
+            self.name.as_deref(),
+            self.video_id.clone(),
+            &meta,
+            None,
+        )
+        .await?;
+
+        instant_integrity::require_uploadable_file(&file_path)?;
         if is_project {
-            crate::automation::run_upload_completed(&self.file, &link, &video_id).await;
+            crate::automation::run_upload_completed(&self.file, &uploaded.link, &uploaded.id).await;
         }
+
+        let report = uploaded.send_sidecars(&sidecars).await;
+        report.log();
 
         instant_integrity::require_uploadable_file(&file_path)?;
         match format {
             OutputFormat::Json => write_json(&UploadEvent::Uploaded {
-                id: &video_id,
-                link: &link,
+                id: &uploaded.id,
+                link: &uploaded.link,
+                captions: report.captions_json(),
+                chapters: report.chapters_json(),
             })?,
-            OutputFormat::Text => println!("{link}"),
+            OutputFormat::Text => {
+                println!("{}", uploaded.link);
+                if !(report.captions == SidecarOutcome::Skipped("none")
+                    && report.chapters == SidecarOutcome::Skipped("none"))
+                {
+                    for line in report.lines() {
+                        eprintln!("{line}");
+                    }
+                }
+            }
         }
 
         Ok(())
@@ -236,12 +249,142 @@ impl UploadArgs {
     }
 }
 
+pub(crate) struct Uploaded {
+    pub(crate) id: String,
+    pub(crate) link: String,
+    sidecar_client: Result<AgentClient, String>,
+}
+
+impl Uploaded {
+    pub(crate) async fn send_sidecars(&self, sidecars: &UploadSidecars) -> SidecarReport {
+        send_upload_sidecars(
+            self.sidecar_client.as_ref().map_err(String::as_str),
+            &self.id,
+            sidecars,
+        )
+        .await
+    }
+}
+
+fn agent_hint(error: String) -> String {
+    format!(
+        "{error} Run `cap auth login` or sign in to Cap Desktop, or set CAP_API_KEY/CAP_AGENT_TOKEN."
+    )
+}
+
+async fn upload_as_agent(
+    file_path: &Path,
+    name: Option<&str>,
+    meta: &VideoMeta,
+    organization_id: Option<&str>,
+) -> Result<Uploaded, String> {
+    let client = AgentClient::from_credentials().map_err(|error| agent_hint(error.to_string()))?;
+    upload_with_agent_client(client, file_path, name, meta, organization_id)
+        .await
+        .map_err(agent_hint)
+}
+
+async fn upload_with_agent_client(
+    client: AgentClient,
+    file_path: &Path,
+    name: Option<&str>,
+    meta: &VideoMeta,
+    organization_id: Option<&str>,
+) -> Result<Uploaded, String> {
+    let (id, link) =
+        upload_file_with_agent(&client, file_path, name, meta, organization_id).await?;
+    Ok(Uploaded {
+        id,
+        link,
+        sidecar_client: Ok(client),
+    })
+}
+
+async fn upload_with_desktop_key(
+    server: String,
+    api_key: String,
+    file_path: &Path,
+    name: Option<&str>,
+    video_id: Option<String>,
+    meta: &VideoMeta,
+    organization_id: Option<&str>,
+) -> Result<Uploaded, String> {
+    let http = Client::new();
+    let auth = format!("Bearer {api_key}");
+    instant_integrity::require_uploadable_file(file_path)?;
+    let name = name.map(str::to_string);
+    let id = create_video(
+        &http,
+        &server,
+        &auth,
+        &name,
+        video_id,
+        meta,
+        organization_id,
+    )
+    .await?;
+    let put_url = presign_put(&http, &server, &auth, &id, meta).await?;
+    upload_file(&http, &put_url, file_path).await?;
+    let link = format!("{server}/s/{id}");
+    let sidecar_client = AgentClient::new(server, api_key).map_err(|error| error.to_string());
+    Ok(Uploaded {
+        id,
+        link,
+        sidecar_client,
+    })
+}
+
+pub(crate) async fn upload_with_credentials(
+    file_path: &Path,
+    name: Option<&str>,
+    video_id: Option<String>,
+    meta: &VideoMeta,
+    organization_id: Option<&str>,
+) -> Result<Uploaded, String> {
+    if prefer_agent_upload()? {
+        // The agent upload API always creates a new Cap, so honoring --video-id there would
+        // silently upload to the wrong place. Fail loudly instead of scattering new videos.
+        if video_id.is_some() {
+            return Err(
+                "--video-id is not supported with a CLI API key (cap_cli_) or agent login; it \
+                 requires Cap Desktop login or a legacy desktop CAP_API_KEY."
+                    .to_string(),
+            );
+        }
+        return upload_as_agent(file_path, name, meta, organization_id).await;
+    }
+    match credentials::resolve() {
+        Ok(creds) => {
+            upload_with_desktop_key(
+                creds.server,
+                creds.api_key,
+                file_path,
+                name,
+                video_id,
+                meta,
+                organization_id,
+            )
+            .await
+        }
+        Err(legacy_error) => {
+            if video_id.is_some() {
+                return Err(format!(
+                    "{legacy_error} --video-id currently requires Cap Desktop login or a legacy desktop CAP_API_KEY"
+                ));
+            }
+            upload_as_agent(file_path, name, meta, organization_id).await
+        }
+    }
+}
+
 /// Upload an existing MP4 video file and return its shareable link. Reuses the same credential
-/// resolution and signed-upload flow as `cap upload`, so automation-driven uploads behave identically.
+/// resolution and signed-upload flow as `cap upload`, so automation-driven uploads behave identically,
+/// including sending a project's captions and chapters after the video.
 pub async fn upload_video_path(
     file_path: &Path,
     name: Option<String>,
     organization_id: Option<&str>,
+    project: Option<&Path>,
 ) -> Result<String, String> {
     if !is_mp4(file_path) {
         return Err(format!(
@@ -250,28 +393,15 @@ pub async fn upload_video_path(
         ));
     }
 
+    let sidecars = match project {
+        Some(project) => UploadSidecars::plan(Some(project), UploadSidecarOptions::default())?,
+        None => UploadSidecars::none(),
+    };
     let meta = probe_video_meta(file_path)?;
-    if prefer_agent_upload()? {
-        return upload_file_with_agent(file_path, name.as_deref(), &meta, organization_id)
-            .await
-            .map(|(_, link)| link);
-    }
-    match credentials::resolve() {
-        Ok(creds) => {
-            let server = creds.server.clone();
-            let http = Client::new();
-            let auth = format!("Bearer {}", creds.api_key);
-            instant_integrity::require_uploadable_file(file_path)?;
-            let video_id =
-                create_video(&http, &server, &auth, &name, None, &meta, organization_id).await?;
-            let put_url = presign_put(&http, &server, &auth, &video_id, &meta).await?;
-            upload_file(&http, &put_url, file_path).await?;
-            Ok(format!("{server}/s/{video_id}"))
-        }
-        Err(_) => upload_file_with_agent(file_path, name.as_deref(), &meta, organization_id)
-            .await
-            .map(|(_, link)| link),
-    }
+    let uploaded =
+        upload_with_credentials(file_path, name.as_deref(), None, &meta, organization_id).await?;
+    uploaded.send_sidecars(&sidecars).await.log();
+    Ok(uploaded.link)
 }
 
 fn agent_upload_payload(
@@ -300,6 +430,7 @@ fn agent_upload_payload(
 }
 
 async fn upload_file_with_agent(
+    client: &AgentClient,
     file_path: &Path,
     name: Option<&str>,
     meta: &VideoMeta,
@@ -313,7 +444,6 @@ async fn upload_file_with_agent(
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("upload.mp4");
-    let client = AgentClient::from_credentials().map_err(|error| error.to_string())?;
     instant_integrity::require_uploadable_file(file_path)?;
     let response = client
         .mutate_json(
@@ -603,6 +733,10 @@ mod tests {
             format: crate::OutputFormat::Json,
             name: None,
             video_id: None,
+            no_captions: false,
+            no_chapters: false,
+            captions: None,
+            chapters: None,
         };
         assert_eq!(
             args(project.clone(), false)

@@ -1,3 +1,4 @@
+pub mod chapters;
 pub mod dash_audio;
 mod dash_output;
 pub mod fragment_manifest;

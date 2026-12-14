@@ -445,3 +445,197 @@ pub fn validate(project_path: PathBuf, format: OutputFormat) -> Result<(), Strin
         Err("project validation failed".to_string())
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum CaptionFileFormat {
+    Vtt,
+    Srt,
+    Json,
+}
+
+impl CaptionFileFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Vtt => "vtt",
+            Self::Srt => "srt",
+            Self::Json => "json",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum ChapterFileFormat {
+    Vtt,
+    Json,
+    Ffmetadata,
+}
+
+impl ChapterFileFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Vtt => "vtt",
+            Self::Json => "json",
+            Self::Ffmetadata => "ffmetadata",
+        }
+    }
+}
+
+impl From<ChapterFileFormat> for cap_project::chapters::ChapterFormat {
+    fn from(value: ChapterFileFormat) -> Self {
+        match value {
+            ChapterFileFormat::Vtt => Self::Vtt,
+            ChapterFileFormat::Json => Self::Json,
+            ChapterFileFormat::Ffmetadata => Self::Ffmetadata,
+        }
+    }
+}
+
+#[derive(clap::Args)]
+pub struct CaptionsArgs {
+    project_path: PathBuf,
+    /// File format: vtt (default), srt, or json ({"cues":[{"startMs","endMs","text"}]}, the Cap transcript body)
+    #[arg(long, value_enum, default_value_t = CaptionFileFormat::Vtt)]
+    format: CaptionFileFormat,
+    /// Write to this file instead of stdout
+    #[arg(long, short = 'o')]
+    output: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+pub struct ChaptersArgs {
+    project_path: PathBuf,
+    /// File format: vtt (default), json ({"chapters":[{"title","startMs"}]}, the Cap chapters body), or ffmetadata
+    #[arg(long, value_enum, default_value_t = ChapterFileFormat::Vtt)]
+    format: ChapterFileFormat,
+    /// Write to this file instead of stdout
+    #[arg(long, short = 'o')]
+    output: Option<PathBuf>,
+}
+
+fn studio_sidecars(project_path: &Path) -> Result<cap_project::ProjectSidecars, String> {
+    let meta = RecordingMeta::load_for_project(project_path)
+        .map_err(|e| format!("Failed to load recording meta: {e}"))?;
+    let studio = meta.studio_meta().ok_or(
+        "Captions and chapters need a Studio project; Instant recordings have no editable timeline",
+    )?;
+    let mut config = meta
+        .try_project_config_read_only()
+        .map_err(|e| format!("Failed to load project config: {e}"))?;
+    let recordings = ProjectRecordingsMeta::new(&meta.project_path, studio)?;
+    Ok(cap_export::sidecars::project_sidecars(
+        &mut config,
+        &meta,
+        studio,
+        &recordings,
+        cap_project::default_chapter_title,
+    ))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SidecarOutput<'a, T: Serialize> {
+    project_path: &'a Path,
+    format: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<&'a Path>,
+    count: usize,
+    duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<&'static str>,
+    #[serde(flatten)]
+    items: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<&'a str>,
+}
+
+fn emit_sidecar<T: Serialize>(
+    output: SidecarOutput<'_, T>,
+    contents: &str,
+    noun: &str,
+    json: bool,
+) -> Result<(), String> {
+    if let Some(path) = output.path {
+        crate::sidecars::write_text_file(path, contents)?;
+    }
+    if json {
+        return write_json(&SidecarOutput {
+            content: output.path.is_none().then_some(contents),
+            ..output
+        });
+    }
+    if let Some(warning) = output.warning {
+        eprintln!("Warning: {warning}");
+    }
+    match output.path {
+        Some(path) => println!("Wrote {} {noun} to {}", output.count, path.display()),
+        None => print!("{contents}"),
+    }
+    Ok(())
+}
+
+impl CaptionsArgs {
+    pub fn run(self, json: bool) -> Result<(), String> {
+        let sidecars = studio_sidecars(&self.project_path)?;
+        let cues = &sidecars.cues;
+        let contents = match self.format {
+            CaptionFileFormat::Json => {
+                let mut text =
+                    serde_json::to_string_pretty(&cap_project::caption_export::cues_json(cues))
+                        .map_err(|e| e.to_string())?;
+                text.push('\n');
+                text
+            }
+            CaptionFileFormat::Vtt => cap_project::caption_export::format(
+                cues,
+                cap_project::caption_export::CaptionFormat::Vtt,
+            ),
+            CaptionFileFormat::Srt => cap_project::caption_export::format(
+                cues,
+                cap_project::caption_export::CaptionFormat::Srt,
+            ),
+        };
+        emit_sidecar(
+            SidecarOutput {
+                project_path: &self.project_path,
+                format: self.format.as_str(),
+                path: self.output.as_deref(),
+                count: cues.len(),
+                duration_ms: sidecars.duration_ms(),
+                warning: cues
+                    .is_empty()
+                    .then_some("The project has no captions on the edited timeline"),
+                items: serde_json::json!({ "cues": cues }),
+                content: None,
+            },
+            &contents,
+            "captions",
+            json,
+        )
+    }
+}
+
+impl ChaptersArgs {
+    pub fn run(self, json: bool) -> Result<(), String> {
+        let sidecars = studio_sidecars(&self.project_path)?;
+        let chapters = &sidecars.chapters;
+        let contents =
+            cap_project::chapters::format(chapters, sidecars.duration_ms(), self.format.into());
+        emit_sidecar(
+            SidecarOutput {
+                project_path: &self.project_path,
+                format: self.format.as_str(),
+                path: self.output.as_deref(),
+                count: chapters.len(),
+                duration_ms: sidecars.duration_ms(),
+                warning: chapters
+                    .is_empty()
+                    .then_some("The project has no markers on the edited timeline"),
+                items: serde_json::json!({ "chapters": chapters }),
+                content: None,
+            },
+            &contents,
+            "chapters",
+            json,
+        )
+    }
+}

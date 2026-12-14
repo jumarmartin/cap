@@ -199,6 +199,29 @@ cap project frame "$PROJECT" --frame 72 --fps 30 --resolution 1920x1080 --output
 cap export "$PROJECT" --no-recovery --fps 30 --resolution 1920x1080 --output final.mp4 --json
 ```
 
+Captions and chapters follow the edited timeline. Markers (`append.markers`) become chapters, and an
+unlabeled marker is titled `Chapter N`. Markers in cut footage are dropped.
+
+```sh
+cap project captions "$PROJECT" --format vtt -o final.vtt
+cap project chapters "$PROJECT" --format json -o chapters.json
+cap export "$PROJECT" --output final.mp4 --captions vtt --chapters --json
+```
+
+`--captions vtt|srt` writes `final.vtt` or `final.srt` beside the video. `--chapters` embeds chapters
+in an MP4 or MOV and writes `final.chapters.vtt`. A GIF gets the chapters file only. The `Completed`
+event adds `captions_path`, `cue_count`, `chapters_path` and `chapter_count`. A project without captions
+or markers still exports, with a `warning`.
+
+After an authorized `cap upload` of a `.cap` project, the CLI sends the project's captions as the Cap's
+transcript and its markers as chapters. Pass `--no-captions` or `--no-chapters` to skip either. For an
+MP4 pass `--captions final.vtt` and `--chapters chapters.json`. The `uploaded` JSON reports `captions`
+and `chapters` as `sent`, `skipped` (`none`, `disabled`, `unsupported_server`) or `failed`. A failed
+sidecar never fails the upload. For a Cap already uploaded, use
+`cap caps transcript-set <cap> --input final.vtt --yes --json` and
+`cap caps chapters-set <cap> --input chapters.json --yes --json` (`--clear` removes chapters). These
+replace content the viewer sees, so run them only when the user asked.
+
 Use `set.timeline.segments` to trim, reorder or change speed. Clip times are source seconds within
 each `recordingSegment`. Most effects use output seconds, with the end excluded. Existing effects
 keep their timestamps when footage moves. Recheck their ranges after cuts. Use one change set to

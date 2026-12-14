@@ -11,7 +11,11 @@
 use super::*;
 use crate::estimates::SampleTiming;
 use cap_editor::{InputSounds, SegmentMedia};
-use cap_enc_ffmpeg::{PacketSink, h264::SoftwareEncoderTuning};
+use cap_enc_ffmpeg::{
+    PacketSink,
+    chapters::{ContainerChapter, add_chapters},
+    h264::SoftwareEncoderTuning,
+};
 use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
 use cap_rendering::{ProjectRecordingsMeta, RenderVideoConstants};
 use std::{
@@ -566,6 +570,7 @@ struct StitchInput {
     audio: Option<(ExportAudioSource, ProjectConfiguration)>,
     streaming_audio: Option<ExportAudioRenderer>,
     sample_timing: Option<Arc<SampleTiming>>,
+    chapters: Vec<ContainerChapter>,
 }
 
 fn stitch<F: FnMut(u32) -> bool>(
@@ -581,6 +586,7 @@ fn stitch<F: FnMut(u32) -> bool>(
         audio,
         mut streaming_audio,
         sample_timing,
+        chapters,
     } = input;
     let sampled = sample_timing.is_some();
     let stopped = || {
@@ -597,6 +603,7 @@ fn stitch<F: FnMut(u32) -> bool>(
     let mut path = path;
     path.set_extension("mp4");
     let mut output = ffmpeg::format::output(&path).map_err(|error| failure(error.to_string()))?;
+    add_chapters(&mut output, &chapters).map_err(|error| failure(error.to_string()))?;
     let mut encoder = settings
         .builder()
         .build(&mut output)
@@ -1004,6 +1011,7 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         audio,
         streaming_audio,
         sample_timing: base.sample_timing.clone(),
+        chapters: base.chapters.clone(),
     };
     let stitch_progress = progress.clone();
     let stitch_temporary_output = temporary_output.clone();

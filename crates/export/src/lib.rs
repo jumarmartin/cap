@@ -6,6 +6,7 @@ pub mod mov;
 pub mod mp4;
 pub mod preview;
 pub mod settings;
+pub mod sidecars;
 pub mod still;
 pub mod tracks;
 
@@ -82,6 +83,7 @@ pub struct ExporterBuilder {
     force_ffmpeg_decoder: bool,
     screen_enhancement: Option<bool>,
     keep_playback_audio: bool,
+    chapters: bool,
 }
 
 impl ExporterBuilder {
@@ -139,6 +141,11 @@ impl ExporterBuilder {
     /// choice; a project loaded from disk is never enhanced.
     pub fn with_screen_enhancement(mut self, enhance: bool) -> Self {
         self.screen_enhancement = Some(enhance);
+        self
+    }
+
+    pub fn with_chapters(mut self, chapters: bool) -> Self {
+        self.chapters = chapters;
         self
     }
 
@@ -208,37 +215,11 @@ impl ExporterBuilder {
                 .map_err(Error::RecordingsMeta)?,
         );
 
-        synthesize_default_timeline(&mut project_config, &recordings);
-        fill_clip_offsets(
+        sidecars::prepare_project_config(
             &mut project_config,
-            &recording_meta.project_path,
+            &recording_meta,
             studio_meta,
-            &recordings
-                .segments
-                .iter()
-                .map(|segment| segment.display.duration)
-                .collect::<Vec<_>>(),
-        );
-
-        cap_project::clamp_timeline_to_sources(
-            &mut project_config,
-            &cap_project::late_audio_trim_limits(
-                studio_meta,
-                &recordings
-                    .segments
-                    .iter()
-                    .map(|segment| segment.display.duration)
-                    .collect::<Vec<_>>(),
-            ),
-        );
-        cap_project::synchronize_legacy_keyboard(&recording_meta, &mut project_config);
-        cap_project::synchronize_captions(
-            &mut project_config,
-            &recordings
-                .segments
-                .iter()
-                .map(|segment| segment.display.duration)
-                .collect::<Vec<_>>(),
+            &recordings,
         );
 
         let duration =
@@ -246,6 +227,15 @@ impl ExporterBuilder {
         if duration.is_nan() || duration <= 0.0 {
             return Err(Error::NothingToExport);
         }
+        let chapters = if self.chapters {
+            sidecars::container_chapters(&cap_project::ProjectSidecars::from_synced(
+                &project_config,
+                duration,
+                cap_project::default_chapter_title,
+            ))
+        } else {
+            Vec::new()
+        };
 
         let output_path = self
             .output_path
@@ -353,6 +343,7 @@ impl ExporterBuilder {
             user_cancellation,
             sample_windows: None,
             sample_timing: None,
+            chapters,
             #[cfg(feature = "test-hooks")]
             video_encoder_failure_at: None,
             #[cfg(feature = "test-hooks")]
@@ -663,6 +654,17 @@ impl Mp4ExporterBase {
         self.0.streaming_audio.is_some()
     }
 
+    pub fn sidecars(
+        &self,
+        fallback_title: impl Fn(usize) -> String,
+    ) -> cap_project::ProjectSidecars {
+        self.0.sidecars(fallback_title)
+    }
+
+    pub fn container_chapter_count(&self) -> usize {
+        self.0.container_chapter_count()
+    }
+
     #[cfg(feature = "test-hooks")]
     pub fn fail_video_encoder_at(&mut self, frames: u32) {
         self.0.fail_video_encoder_at(frames);
@@ -691,6 +693,7 @@ pub struct ExporterBase {
     user_cancellation: Option<Arc<AtomicBool>>,
     sample_windows: Option<cap_rendering::FrameWindows>,
     sample_timing: Option<Arc<estimates::SampleTiming>>,
+    chapters: Vec<cap_enc_ffmpeg::chapters::ContainerChapter>,
     #[cfg(feature = "test-hooks")]
     video_encoder_failure_at: Option<u32>,
     #[cfg(feature = "test-hooks")]
@@ -752,14 +755,31 @@ impl ExporterBase {
     }
 
     pub fn total_frames(&self, fps: u32) -> u32 {
-        let duration = cap_rendering::get_duration(
+        (fps as f64 * self.duration()).ceil() as u32
+    }
+
+    fn duration(&self) -> f64 {
+        cap_rendering::get_duration(
             &self.recordings,
             &self.recording_meta,
             &self.studio_meta,
             &self.project_config,
-        );
+        )
+    }
 
-        (fps as f64 * duration).ceil() as u32
+    pub fn sidecars(
+        &self,
+        fallback_title: impl Fn(usize) -> String,
+    ) -> cap_project::ProjectSidecars {
+        cap_project::ProjectSidecars::from_synced(
+            &self.project_config,
+            self.duration(),
+            fallback_title,
+        )
+    }
+
+    pub fn container_chapter_count(&self) -> usize {
+        self.chapters.len()
     }
 
     pub fn builder(project_path: PathBuf) -> ExporterBuilder {
@@ -771,6 +791,7 @@ impl ExporterBase {
             force_ffmpeg_decoder: false,
             screen_enhancement: None,
             keep_playback_audio: false,
+            chapters: false,
         }
     }
 }
